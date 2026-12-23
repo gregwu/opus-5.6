@@ -11,6 +11,8 @@ from backtests import trials as T  # noqa: E402
 from coach.promote import gate, max_drawdown  # noqa: E402
 from coach.next_focus import AREAS, pick, update  # noqa: E402
 from risk.gate import brake, pre_trade, kill_switches  # noqa: E402
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+from fetch_funding import to_hourly  # noqa: E402
 
 
 def series(n=500, seed=0):
@@ -118,6 +120,19 @@ class TestTrials(unittest.TestCase):
             T.add("idea a", path=p)
             T.add("idea b", path=p, verdict="REJECT")
             self.assertEqual(T.count(p), 2)
+
+
+class TestFunding(unittest.TestCase):
+    def test_rate_appears_only_from_settlement_hour(self):
+        idx = pd.date_range("2026-01-01 00:00", periods=30, freq="h")
+        f = pd.DataFrame({"calc_time": [pd.Timestamp("2026-01-01 08:00:00.004").value // 10**6,
+                                        pd.Timestamp("2026-01-01 16:00:00").value // 10**6],
+                          "funding_interval_hours": [8, 8], "last_funding_rate": [0.0001, 0.0005]})
+        r = to_hourly(f, idx)
+        self.assertEqual(r.index[0], pd.Timestamp("2026-01-01 08:00"))  # nothing before the first settlement
+        self.assertEqual(r.index[-1], pd.Timestamp("2026-01-01 23:00"))  # stops when the last interval ends
+        self.assertEqual(r[pd.Timestamp("2026-01-01 15:00")], 0.0001)   # old rate until the next settlement
+        self.assertEqual(r[pd.Timestamp("2026-01-01 16:00")], 0.0005)
 
 
 if __name__ == "__main__":

@@ -1,1 +1,10 @@
 trial,timestamp_utc,idea,area,by,verdict,notes
+1,2026-12-23T06:01:34Z,trend50 on demo_ETHUSDT_1h.csv,new ideas,weekly_review,REJECT,
+2,2026-12-23T06:01:34Z,snapback on demo_ETHUSDT_1h.csv,new ideas,weekly_review,REJECT,
+3,2026-12-23T06:01:34Z,trend50_funding on demo_ETHUSDT_1h.csv,new ideas,weekly_review,PASS,
+4,2026-12-23T06:01:34Z,challenger snapback vs trend50,entries,coach,REJECTED,
+5,2026-12-23T06:01:34Z,challenger trend50_funding vs trend50,entries,coach,PROMOTED,
+6,2026-12-23T06:07:02Z,"trend50 on real ETHUSDT_1h (Binance, 2024-09-01..2026-12-23 05:00)",new ideas,quant,REJECT,practice t=-1.63 exam t=-0.87 bar=3.00; net -70.8% practice / -13.5% exam; gross +18.5%/-6.0%
+7,2026-12-23T06:07:02Z,"snapback on real ETHUSDT_1h (Binance, 2024-09-01..2026-12-23 05:00)",new ideas,quant,REJECT,practice t=-3.36 exam t=-1.28 bar=3.00; net -78.9% / -20.4%
+8,2026-12-23T06:10:50Z,trend50_funding on real ETHUSDT_1h + Binance funding archive (2024-09-01..2026-11-30),new ideas,quant,REJECT,"practice t=-2.35 exam(Nov only, 720 bars) t=-2.03 bar=3.00; net -75.1%/-17.2%; gross -12.1%/-13.6%; Dec funding not published"
+9,2026-12-23T06:10:50Z,challenger trend50_funding vs trend50 on real ETHUSDT_1h_funding,entries,coach,REJECTED,gate: t=-2.03 vs bar 3.00 FAIL; gain t=-0.66 FAIL; DD 17.4% vs 19.7% PASS
