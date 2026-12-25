@@ -6,7 +6,7 @@
 Reads only local files and two localhost health endpoints. Every piece of text that came from a file or an
 agent is HTML-escaped (journal entries and lessons are model output). Cron regenerates it every 10 minutes.
 """
-import argparse, ast, csv, datetime as dt, glob, html, json, os, re, sys, urllib.request
+import argparse, ast, csv, urllib.parse, datetime as dt, glob, html, json, os, re, sys, urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
@@ -149,6 +149,16 @@ def inline_md(text):
     return re.sub(r"\*([^*]+)\*", r"<i>\1</i>", t)
 
 
+def rule_link(name, has_card):
+    """The rule's name; with an idea card, a link that opens the Desk's New idea form pre-filled from it
+    (the page is served at /rustish/desk/status, so ../desk is the Desk page; _top leaves the iframe)."""
+    if not has_card:
+        return f"<code>{E(name)}</code>"
+    href = "../desk?idea=" + urllib.parse.quote(name) + "#idea"
+    return (f'<a href="{E(href)}" target=_top title="Load this idea into the New idea form as an example">'
+            f"<code>{E(name)}</code></a>")
+
+
 def badge(s):
     color = {"OK": "#1a7f37", "UP": "#1a7f37", "PASS": "#1a7f37", "PROMOTED": "#1a7f37",
              "LATE": "#b35900", "PAPER": "#555"}.get(s, "#b42318")
@@ -244,7 +254,7 @@ def build(now):
         hist = table(["#", "Date", "Verdict", "What was tested", "Notes"],
                      [[E(t["trial"]), E(t["timestamp_utc"][:10]), badge(t["verdict"]), E(t["idea"]),
                        E(t["notes"]) or '<span class=m>–</span>'] for t in (tests + gates)[::-1]])
-        rr.append([f"<code>{E(r['name'])}</code>", idea_cell(card, r["doc"]),
+        rr.append([rule_link(r["name"], bool(card)), idea_cell(card, r["doc"]),
                    E(f"#{last['trial']}") if last else "–", tnum(pt), tnum(et),
                    badge(last["verdict"]) if last else '<span class=m>untested</span>',
                    f"<details><summary>{len(tests)} test{'s' * (len(tests) != 1)}, "
@@ -252,13 +262,14 @@ def build(now):
                    f"<pre>{E(r['code'])}</pre></details>"])
     for name, card in cards.items():  # ideas written down but not coded as a rule yet
         if name not in coded:
-            rr.append([f"<code>{E(name)}</code>", idea_cell(card, ""), "–", '<span class=m>–</span>',
+            rr.append([rule_link(name, True), idea_cell(card, ""), "–", '<span class=m>–</span>',
                        '<span class=m>–</span>', '<span class=b style="background:#6e7781">NOT CODED</span>',
                        f"<details><summary>card</summary>{card_details(card)}</details>"])
     out.append("<h3 id=ideas>Ideas &amp; rules under test</h3><p class=m>Each idea (from <code>ideas/</code>), the rule that "
                "tests it (<code>backtests/</code>) and its latest result (<code>reports/trials.csv</code>). "
                "Costs 0.1% per side; exam = data after 2026-11-01. Open a row for the idea's data, sources and "
-               "Skeptic verdict, every trial, and the rule's code.</p>"
+               "Skeptic verdict, every trial, and the rule's code. Click a rule's name to load its idea into the "
+               "New idea form as an example.</p>"
                + table(["Rule", "Idea", "Latest", "Practice t", "Exam t", "Verdict", "History & code"], rr)
                .replace("<table>", "<table class=rules>", 1))
 

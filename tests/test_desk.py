@@ -339,6 +339,12 @@ class TestStatusPage(unittest.TestCase):
         self.assertIn("<i>why</i>", out); self.assertIn("<code>rule</code>", out)
         self.assertNotIn("<script>", out)
 
+    def test_rule_link_only_with_card_and_escaped(self):
+        self.assertEqual(SP.rule_link("trend50", False), "<code>trend50</code>")
+        link = SP.rule_link("trend50", True)
+        self.assertIn('href="../desk?idea=trend50#idea"', link); self.assertIn("target=_top", link)
+        self.assertNotIn("<script", SP.rule_link('x"><script>', True))
+
     def test_markdown_rows_skip_header_and_placeholder(self):
         text = "| Date | Lesson |\n|---|---|\n| – | *(empty)* |\n| 2026-12-23 | a <b>lesson</b> |\n"
         self.assertEqual(SP.md_table_rows(text), [["2026-12-23", "a <b>lesson</b>"]])
