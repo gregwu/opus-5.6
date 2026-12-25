@@ -13,3 +13,4 @@ logs/
 reports/.soxl_paper.lock
 reports/status.html
 data/minute/
+data/minute_sip/

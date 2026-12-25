@@ -561,6 +561,26 @@ class TestEngineIdeas(unittest.TestCase):
                 card = open(os.path.join(ideas, "lab_fade_imp.md")).read()
                 self.assertIn("rustish engine: backtests/engine_specs/lab_fade_imp.json, universe gappers", card)
 
+    def test_regime_spec_brings_its_sub_specs(self):
+        import json as _j
+        import import_rustish as R
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as repo:
+            os.makedirs(os.path.join(d, "lab"))
+            def w(n, obj):
+                with open(os.path.join(d, "lab", n + ".json"), "w") as f:
+                    _j.dump(obj, f)
+            w("base", {"name": "base", "strategy": "mtf", "created_at": "2026-10-01T00:00:00Z", "settings": {"x": 1}})
+            w("reg", {"name": "reg", "strategy": "regime_switch", "created_at": "2026-10-01T00:00:00Z",
+                      "settings": {"regimes": {"chop": {"lab": "base"}}}})
+            w("orphan", {"name": "orphan", "strategy": "regime_switch", "settings": {"regimes": {"up": {"lab": "gone"}}}})
+            ok, skipped = R.candidates(d)
+            self.assertIn("lab_reg", [c["name"] for c in ok])
+            self.assertTrue(any("missing: gone" in why for _, why in skipped))
+            os.makedirs(os.path.join(repo, "ideas"))
+            while R.write_next(os.path.join(repo, "ideas"), d) != "lab_reg":
+                pass
+            self.assertTrue(os.path.exists(os.path.join(repo, "backtests", "engine_config", "lab", "base.json")))
+
     def test_manager_parses_engine_cards_and_windows(self):
         import desk_manager as M
         text = "rustish engine: backtests/engine_specs/lab_x.json, universe gappers"
@@ -585,11 +605,48 @@ class TestEngineIdeas(unittest.TestCase):
         writable = [m for m in mounts if not m.endswith(":ro")]
         self.assertEqual(writable, [os.path.join(d, "out") + ":/out"])         # the only writable path
         self.assertFalse(any(".env" in m for m in mounts))                        # no .env, ever
-        self.assertIn(f"{d}:{os.path.join(d, 'wt', 'trading-platform', 'strategies')}:ro", mounts)
+        self.assertIn(f"{d}:{os.path.join(d, 'wt', 'trading-platform', 'strategies')}:ro", mounts)   # desk config, not rustish's
+        self.assertEqual(cmd[-1], "--session-day")
         envs = [cmd[k + 1] for k, a in enumerate(cmd) if a == "-e"]
         self.assertEqual(sorted(e.split("=")[0] for e in envs), ["BAR_CACHE_DIR", "BAR_CACHE_OFFLINE"])
         self.assertEqual(cmd[cmd.index("--env-file") + 1], "/tmp/envfile")       # DATABASE_URL only, from a file
         self.assertFalse(any("postgres" in a for a in cmd))                       # never on the command line
+
+    def test_engine_scoring_waits_for_a_cache_fill(self):
+        import desk_manager as M
+        ideas = {"a_engine": {"stage": "coded", "data": M.ENGINE}, "b_daily": {"stage": "coded", "data": "data/x.csv"}}
+        self.assertEqual(M.next_action(ideas, False), ("practice", "a_engine"))
+        self.assertEqual(M.next_action(ideas, False, engine_ok=False), ("practice", "b_daily"))
+        self.assertIsNone(M.next_action({"a_engine": ideas["a_engine"]}, False, engine_ok=False))
+
+    def test_desk_sim_config_is_regular_hours(self):
+        import json as _j
+        import desk_manager as M
+        cfg = _j.load(open(os.path.join(M.ENGINE_CONFIG, "autobot.json")))
+        self.assertEqual((cfg["limits"]["entry_from"], cfg["limits"]["entry_to"]), (570, 960))   # 09:30-16:00
+        self.assertEqual(cfg["limits"]["min_price"], 2.0)
+
+    def test_old_engine_results_get_one_fresh_run(self):
+        import desk_manager as M
+        st = {"ideas": {"x": {"data": M.ENGINE, "stage": "practice_reject", "practice": {"trades": 5, "t": 1.0}},
+                        "y": {"data": M.ENGINE, "stage": "practice_reject",
+                              "practice": {"trades": 5, "t": 1.0, "engine_mode": M.ENGINE_MODE}},
+                        "z": {"data": M.ENGINE, "stage": "exam_reject", "practice": {"trades": 5, "t": 1.0}}},
+              "events": []}
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "reviews"))
+            open(os.path.join(d, "reviews", "x.md"), "w").write("[REJECTED]")
+            old, M.ROOT = M.ROOT, d
+            try:
+                M.requeue_engine(st)
+            finally:
+                M.ROOT = old
+            self.assertTrue(os.path.exists(os.path.join(d, "reviews", "x.engine1.md")))
+            self.assertFalse(os.path.exists(os.path.join(d, "reviews", "x.md")))
+        self.assertEqual(st["ideas"]["x"]["stage"], "coded")
+        self.assertIn("practice_v1", st["ideas"]["x"])
+        self.assertEqual(st["ideas"]["y"]["stage"], "practice_reject")     # already current
+        self.assertEqual(st["ideas"]["z"]["stage"], "exam_reject")         # took its exam: never again
 
     def test_edited_blocked_card_is_readded(self):
         import desk_manager as M
@@ -677,7 +734,8 @@ class TestEngineIdeas(unittest.TestCase):
             entry = 100.0
             exitp = entry / (1 + gross) if short else entry * (1 + gross)
             return pd.DataFrame({"symbol": "X", "signal_ts": ts, "entry_ts": ts - pd.Timedelta(minutes=1 if early else -1),
-                                 "entry_price": entry, "exit_price": exitp, "exit_reason": "tp", "short": short, "session": "rth"})
+                                 "entry_price": entry, "exit_price": exitp, "exit_reason": "tp", "short": short, "session": "rth",
+                                 "exit_ts": ts + pd.Timedelta(minutes=5)})
         clean = {"causality": {"matching": 10, "batch_only": 0, "live_only": 0}}
         g = np.where(np.arange(200) % 2, 0.012, 0.0)                         # +0.6% gross per trade on average
         t = trades(200, 0)
@@ -699,11 +757,58 @@ class TestEngineIdeas(unittest.TestCase):
         e["entry_ts"] = e["signal_ts"] - pd.Timedelta(minutes=1)
         self.assertEqual(S.verdict(e, 5, clean)["entry_before_signal"], 200)
         self.assertFalse(S.verdict(e, 5, clean)["pass"])
+        self.assertEqual((r["overnight"], r["after_hours"]), (0, 0))         # 15:00-15:01 UTC = 10:00 ET, same day
+        o = t.iloc[:3].copy()
+        o["entry_ts"] = pd.to_datetime(["2025-06-10 20:30", "2025-06-10 19:00", "2025-06-10 13:00"], utc=True)  # 16:30, 15:00, 09:00 ET
+        o["signal_ts"] = o["entry_ts"]
+        o["exit_ts"] = pd.to_datetime(["2025-06-11 13:31", "2025-06-10 19:30", "2025-06-10 14:00"], utc=True)
+        r3 = S.verdict(o, 5, clean)
+        self.assertEqual((r3["overnight"], r3["after_hours"]), (1, 2))
         same_day = t.copy()                                                    # 200 trades on 4 days: weak evidence
         same_day["entry_ts"] = same_day["signal_ts"] = pd.Timestamp("2025-01-02 15:00", tz="UTC") + pd.to_timedelta(np.arange(200) % 4, unit="D")
         r2 = S.verdict(same_day, 5, clean)
         self.assertEqual(r2["days"], 4)
         self.assertFalse(r2["pass"])
+
+
+class TestPracticeOnlyData(unittest.TestCase):
+    def test_variants_refuse_exam_rows_and_mid_exit_fills_next_open(self):
+        import fast_drop_variants as V
+        with tempfile.TemporaryDirectory() as d:
+            idx = pd.date_range("2026-10-30 13:30", periods=3, freq="D")
+            pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0},
+                         index=idx.rename("timestamp")).to_csv(os.path.join(d, "X_1m.csv"))
+            with self.assertRaises(SystemExit):
+                V.load(d)
+        idx = pd.date_range("2025-06-10 14:00", periods=40, freq="min")
+        close = np.r_[np.full(25, 10.0), 9.0, 9.1, 9.2, 9.6, 10.5, np.full(10, 10.5)]
+        d = pd.DataFrame({"open": close + 0.01, "high": close + 0.05, "low": close - 0.05, "close": close, "volume": 1.0}, index=idx)
+        sig = pd.Series(False, index=idx)
+        sig.iloc[25] = True
+        p = {**V.F.P, "stop_buffer_pct": 1.0, "mid_exit": True}
+        tr = V.trades(d, sig, p)
+        self.assertEqual(tr[0]["why"], "mid band")
+        k = list(idx).index(pd.Timestamp(tr[0]["exit_at"]))
+        self.assertGreaterEqual(close[k - 1], d["close"].rolling(20).mean().iloc[k - 1])   # decided at the prior close
+        self.assertEqual(tr[0]["exit"], d["open"].iloc[k])                                  # filled at the next open
+
+    def test_desk_secret_prefers_private_file_and_reads_one_name(self):
+        import desk_manager as M
+        with tempfile.TemporaryDirectory() as d:
+            priv, repo_env = os.path.join(d, "desk.env"), os.path.join(d, ".env")
+            open(priv, "w").write("# c\nexport DATABASE_URL='postgres://a'\nALPACA_API_KEY_PAPER=p\n")
+            open(repo_env, "w").write("DATABASE_URL=postgres://b\nOTHER=x\n")
+            old = (M.DESK_ENV, M.ROOT)
+            M.DESK_ENV, M.ROOT = priv, d
+            try:
+                self.assertEqual(M.db_url(), "postgres://a")
+                self.assertEqual(M.desk_secret("OTHER"), "x")            # falls back to .env for a name it lacks
+                M.DESK_ENV = os.path.join(d, "missing.env")
+                self.assertEqual(M.db_url(), "postgres://b")
+                with self.assertRaises(RuntimeError):
+                    M.desk_secret("NOPE")
+            finally:
+                M.DESK_ENV, M.ROOT = old
 
 
 class TestStatusPage(unittest.TestCase):

@@ -152,7 +152,8 @@ def engine_rows(ideas):
             r = i.get(part) or {}
             if "trades" in r:
                 cell.append(f"{r['trades']} trades, t {r['t']:+.2f}, daily t {r.get('t_daily', float('nan')):+.2f}, "
-                            f"{r.get('mean_net', 0) * 100:+.3f}%/trade net, {r.get('missing_months', '?')} months missing")
+                            f"{r.get('mean_net', 0) * 100:+.3f}%/trade net, {r.get('missing_months', '?')} months missing, "
+                            f"{r.get('overnight', '?')} overnight, {r.get('after_hours', '?')} after-hours")
             elif r.get("error"):
                 cell.append("error: " + str(r["error"])[:80])
             else:

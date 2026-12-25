@@ -11,7 +11,11 @@ rustish's causality check is clean (no batch-only or live-only signals, i.e. the
 AND the t-stat of the DAILY average net return (trades grouped by entry day) > 2, because same-day trades move
 together and the per-trade t overstates the evidence then,
 AND no trade enters before its own signal (entry_ts < signal_ts would mean the fill used a later bar's decision).
-Prints one JSON line: trades, t, t_daily, days, bar, mean_net, win, causality_ok, entry_before_signal, pass.
+Also counted, for the Skeptic (they don't change the verdict): trades held overnight (exit on a later New York
+date than the entry) and trades entered outside regular hours (before 09:30 or from 16:00 New York time); neither
+the desk's 0.1% nor rustish models overnight gaps on borrowed shares or thin after-hours books.
+Prints one JSON line: trades, t, t_daily, days, bar, mean_net, win, causality_ok, entry_before_signal,
+overnight, after_hours, pass.
 """
 import argparse, json, math, os, sys
 import pandas as pd
@@ -40,10 +44,18 @@ def verdict(tr, trials, summary=None):
     caus_ok = caus.get("batch_only", 1) == 0 and caus.get("live_only", 1) == 0
     daily = net.groupby(pd.to_datetime(tr["entry_ts"], utc=True).dt.date).mean() if n else net
     t_daily = float(tstat(daily)) if len(daily) > 1 else 0.0
+    if n:
+        e = pd.to_datetime(tr["entry_ts"], utc=True).dt.tz_convert("America/New_York")
+        x = pd.to_datetime(tr["exit_ts"], utc=True).dt.tz_convert("America/New_York")
+        minute = e.dt.hour * 60 + e.dt.minute
+        overnight = int((x.dt.date != e.dt.date).sum())
+        after_hours = int(((minute < 570) | (minute >= 960)).sum())
+    else:
+        overnight = after_hours = 0
     early = int((pd.to_datetime(tr["entry_ts"], utc=True) < pd.to_datetime(tr["signal_ts"], utc=True)).sum()) if n else 0
     return {"trades": n, "t": t, "bar": bar, "mean_net": float(net.mean()) if n else 0.0,
             "win": float((net > 0).mean()) if n else 0.0, "causality_ok": bool(caus_ok), "entry_before_signal": early,
-            "t_daily": t_daily, "days": int(len(daily)), "scorer": VERSION,
+            "t_daily": t_daily, "days": int(len(daily)), "scorer": VERSION, "overnight": overnight, "after_hours": after_hours,
             "pass": bool(t > bar and t_daily > 2 and n >= 100 and caus_ok and early == 0)}
 
 

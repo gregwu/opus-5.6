@@ -28,7 +28,8 @@ State: reports/manager_state.json. Report: reports/manager.md. Heartbeat: logs/m
 ENGINE ideas (intraday, imported from rustish strategies/lab): no Quant step. The frozen spec in
 backtests/engine_specs/<name>.json is run by rustish's own simulator (desk_export, built on the rustish desk-export
 branch) on minute bars, in a docker container: read-only, no .env, no broker keys, only DATABASE_URL (read-only
-use), the bar cache and rustish's strategies folder (both read-only); it writes only the trade list. The desk scores the trade list itself (scripts/score_trades.py):
+use), the bar cache and the desk's own simulator config (backtests/engine_config/autobot.json: regular-hours
+entries, rustish's pre-exam guard defaults), all read-only; it writes only the trade list. The desk scores the trade list itself (scripts/score_trades.py):
 0.1% per side, t-stat per trade above the luck bar, daily-average t > 2, >= 100 trades, rustish's causality check clean.
 Practice = 2024-04-01..2026-10-31, exam = 2026-11-01 onward, once, for the spec whose sha the Skeptic saw.
 """
@@ -47,9 +48,13 @@ IMAGE = os.environ.get("DESK_SANDBOX_IMAGE", "desk-sandbox:py312")
 ENGINE = "engine"
 DESK_EXPORT = os.environ.get("DESK_EXPORT", "/home/greg/git/rustish-desk-export/trading-platform/target/release/desk_export")
 BAR_CACHE = os.environ.get("DESK_BAR_CACHE", "/home/greg/git/rustish/trading-platform/data/alpaca_1m")
-RUSTISH_STRATEGIES = os.environ.get("RUSTISH_STRATEGIES", "/home/greg/git/rustish/trading-platform/strategies")
+# the desk's own frozen simulator config (autobot.json: caps, size, regular-hours entry window), mounted where
+# desk_export looks for rustish's strategies folder; rustish's live autobot.json is never used
+ENGINE_CONFIG = os.path.join(ROOT, "backtests", "engine_config")
+ENGINE_MODE = 2   # 1: rustish's live autobot.json (24/5 entries); 2: desk config + --session-day
 PRACTICE_FROM = "2024-04-01"    # first month of the minute-bar cache
 ENGINE_TIMEOUT = 4 * 3600
+FILL_LOCK = os.path.join(ROOT, "logs", "minute_cache_fill.lock")   # scripts/fill_minute_cache.sh is filling the cache
 VLLM = os.environ.get("VLLM_URL", "http://127.0.0.1:8000/v1")
 STATE = os.path.join(ROOT, "reports", "manager_state.json")
 REPORT = os.path.join(ROOT, "reports", "manager.md")
@@ -118,9 +123,9 @@ def engine_window(mode, today):
     return PRACTICE_FROM, (dt.date.fromisoformat(EXAM) - dt.timedelta(days=1)).isoformat()
 
 
-def engine_cmd(spec, universe, frm, to, out, env_file, binary=DESK_EXPORT, cache=BAR_CACHE, strategies=RUSTISH_STRATEGIES,
+def engine_cmd(spec, universe, frm, to, out, env_file, binary=DESK_EXPORT, cache=BAR_CACHE, strategies=ENGINE_CONFIG,
                image=IMAGE):
-    """docker: read-only root, only the binary, the spec, the bar caches and rustish's strategies folder mounted
+    """docker: read-only root, only the binary, the spec, the bar caches and the desk's simulator config mounted
     read-only, the output folder the only writable path; no .env, a clean environment (no broker keys). Host network
     only because the database listens on localhost. (bwrap would be lighter, but Ubuntu blocks its user namespaces.)"""
     outdir = os.path.dirname(out)
@@ -136,16 +141,26 @@ def engine_cmd(spec, universe, frm, to, out, env_file, binary=DESK_EXPORT, cache
             cmd += ["-v", f"{src}:{dst}:ro"]
     cmd += ["-v", f"{outdir}:/out", "--env-file", env_file, "-e", f"BAR_CACHE_DIR={cache}", "-e", "BAR_CACHE_OFFLINE=1", image,
             "/desk/desk_export", "--spec", "/desk/spec.json", "--universe", universe, "--from", frm, "--to", to,
-            "--out", "/out/" + os.path.basename(out)]
+            "--out", "/out/" + os.path.basename(out), "--session-day"]
     return cmd
 
 
-def next_action(ideas, agent_ok):
-    """(action, name) for the next step, deterministic steps first; None when there is nothing to do."""
+def filling():
+    """True while scripts/fill_minute_cache.sh runs (its lock holds a live pid): engine scoring waits for it."""
+    try:
+        os.kill(int(open(FILL_LOCK).read().strip()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def next_action(ideas, agent_ok, engine_ok=True):
+    """(action, name) for the next step, deterministic steps first; None when there is nothing to do.
+    engine_ok=False (the minute cache is being filled) holds back practice and exam runs of engine ideas."""
     order = sorted(ideas)
     for stage, action in (("accepted", "exam"), ("coded", "practice")):
         for n in order:
-            if ideas[n]["stage"] == stage:
+            if ideas[n]["stage"] == stage and (engine_ok or ideas[n].get("data") != ENGINE):
                 return action, n
     if agent_ok:
         for stage, action in (("practice_pass", "skeptic"), ("new", "quant")):
@@ -349,13 +364,26 @@ def score(name, data, mode):
     return res, note
 
 
+DESK_ENV = os.path.expanduser(os.environ.get("DESK_ENV", "~/.config/opus-desk/desk.env"))
+
+
+def desk_secret(name):
+    """One value from the desk's private env file (~/.config/opus-desk/desk.env, mode 600, outside every repo and
+    every agent sandbox: DATABASE_URL and paper Alpaca keys only), else the same line of the repo's .env."""
+    for path in (DESK_ENV, os.path.join(ROOT, ".env")):
+        try:
+            with open(path) as f:
+                for line in f:
+                    line = line.removeprefix("export ")
+                    if line.startswith(name + "="):
+                        return line.split("=", 1)[1].strip().strip('"').strip("'")
+        except FileNotFoundError:
+            continue
+    raise RuntimeError(f"no {name} in {DESK_ENV} or .env")
+
+
 def db_url():
-    """Only the DATABASE_URL line of .env; the rest (broker keys) is never read into the process."""
-    with open(os.path.join(ROOT, ".env")) as f:
-        for line in f:
-            if line.startswith("DATABASE_URL="):
-                return line.split("=", 1)[1].strip().strip('"').strip("'")
-    raise RuntimeError("no DATABASE_URL line in .env")
+    return desk_secret("DATABASE_URL")
 
 
 def score_engine(name, i, mode):
@@ -367,7 +395,8 @@ def score_engine(name, i, mode):
     outdir = os.path.join(ROOT, "backtests", "engine_trades")
     os.makedirs(outdir, exist_ok=True)
     out = os.path.join(outdir, f"{name}_{mode}.csv")
-    label = f"MANAGER {mode} via rustish engine ({i['universe']}, {frm}..{to})"
+    label = (f"MANAGER {mode} via rustish engine ({i['universe']}, {frm}..{to}, desk sim config v{ENGINE_MODE}:"
+             f" entries 09:30 to 16:00 minus max hold)")
     fd, env_file = tempfile.mkstemp(prefix="desk-engine-env.")   # 0600; keeps the URL out of the process list
     r = None
     try:
@@ -386,11 +415,13 @@ def score_engine(name, i, mode):
         os.remove(env_file)
     res = score_trades.verdict(trades, trials, summary)
     res.update(trials=trials, window=[frm, to], symbols=summary.get("symbols_with_bars"), open_at_end=summary.get("open_at_end"),
-               missing_months=summary.get("missing_symbol_months"), causality=summary.get("causality", {}))
+               missing_months=summary.get("missing_symbol_months"), causality=summary.get("causality", {}),
+               engine_mode=ENGINE_MODE, sim=summary.get("sim"))
     c = summary.get("causality", {})
     note = (f"{label}: trades={res['trades']} t={res['t']:.2f} daily t={res['t_daily']:.2f} ({res['days']} days) bar={res['bar']:.2f} mean net={res['mean_net']*100:.3f}%"
             f" win={res['win']*100:.0f}% causality batch_only={c.get('batch_only')} live_only={c.get('live_only')}"
-            f" symbols={res['symbols']} symbol-months missing from the bar cache (skipped)={res['missing_months']}")
+            f" symbols={res['symbols']} symbol-months missing from the bar cache (skipped)={res['missing_months']}"
+            f" held overnight={res['overnight']} entered outside 09:30-16:00 ET={res['after_hours']}")
     if res.get("entry_before_signal"):
         note += f" REJECT: {res['entry_before_signal']} entries before their signal"
     T.add(f"{name} ({'exam' if mode == 'exam' else 'practice'}, desk manager, rustish engine)", by="manager",
@@ -419,7 +450,8 @@ def rescore_engine(st):
             i[mode] = res
             note = (f"RE-SCORE {mode} from the saved trade list, scorer v{score_trades.VERSION} (shorts now earn"
                     f" 1 - exit/entry): trades={res['trades']} t={res['t']:.2f} daily t={res['t_daily']:.2f}"
-                    f" bar={res['bar']:.2f} mean net={res['mean_net']*100:.3f}% (was t={old['t']:.2f},"
+                    f" bar={res['bar']:.2f} mean net={res['mean_net']*100:.3f}% held overnight={res['overnight']}"
+                    f" entered outside 09:30-16:00 ET={res['after_hours']} (was t={old['t']:.2f},"
                     f" mean net={old['mean_net']*100:.3f}%)")
             T.add(f"{name} ({mode} re-score, desk manager, rustish engine)", by="manager",
                   verdict="PASS" if res["pass"] else "REJECT", notes=note)
@@ -428,6 +460,27 @@ def rescore_engine(st):
             if mode == "exam" and i["stage"] == "CANDIDATE" and not res["pass"]:
                 i["stage"] = "exam_reject"
             event(st, name, f"{note} -> {i['stage']}")
+
+
+def requeue_engine(st):
+    """Engine ideas whose practice ran under an older ENGINE_MODE (simulator config) get one fresh practice run
+    under the current one: the old result is kept as practice_v<mode>, an old review is moved aside so the
+    Skeptic can write a new one. Only ideas that never reached the exam."""
+    for name, i in sorted(st["ideas"].items()):
+        old = i.get("practice") or {}
+        if i.get("data") != ENGINE or "trades" not in old or old.get("engine_mode", 1) == ENGINE_MODE:
+            continue
+        if i["stage"] not in ("practice_reject", "practice_pass", "skeptic_rejected", "skeptic_failed", "accepted"):
+            continue
+        v = old.get("engine_mode", 1)
+        i[f"practice_v{v}"] = i.pop("practice")
+        review = os.path.join(ROOT, "reviews", f"{name}.md")
+        if os.path.exists(review):
+            os.replace(review, os.path.join(ROOT, "reviews", f"{name}.engine{v}.md"))
+        i.pop("skeptic_tries", None)
+        i["stage"] = "coded"
+        event(st, name, f"simulator config changed (v{v} -> v{ENGINE_MODE}: regular hours, flat by close): practice "
+                        f"runs again, old result kept as practice_v{v}")
 
 
 def step(st, action, name):
@@ -493,7 +546,9 @@ def step(st, action, name):
         p = i["practice"]
         if i["data"] == ENGINE:
             task = (f"Review the intraday idea {name}: card {i['card']}, spec {i['spec']} (rustish's simulator ran it as-is),"
-                    f" practice trades in backtests/engine_trades/{name}_practice.csv (columns symbol, signal_ts, entry_ts,"
+                    f" practice trades in backtests/engine_trades/{name}_practice.csv ({p.get('overnight', '?')} held"
+                    f" overnight, {p.get('after_hours', '?')} entered outside regular hours: gap and borrow risk the"
+                    f" costs don't model) (columns symbol, signal_ts, entry_ts,"
                     f" entry_price, exit_ts, exit_price, exit_reason, short, session).\n"
                     f"The desk scored it on PRACTICE data ({p['window'][0]}..{p['window'][1]}, universe {i['universe']}):"
                     f" trades={p['trades']} t={p['t']:.2f} bar={p['bar']:.2f} mean net per trade={p['mean_net']*100:.3f}%"
@@ -583,9 +638,10 @@ def tick(st):
             event(st, got, "queue empty: imported from rustish (daily idea, one per day)")
     sync_cards(st)
     rescore_engine(st)
+    requeue_engine(st)
     while not _stop and not os.path.exists(PAUSE):
         agent_ok = st["agent_runs"] < MAX_AGENT_RUNS and vllm_up()
-        act = next_action(st["ideas"], agent_ok)
+        act = next_action(st["ideas"], agent_ok, engine_ok=not filling())
         if act is None:
             break
         step(st, *act)

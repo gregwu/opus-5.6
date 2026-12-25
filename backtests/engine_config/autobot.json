@@ -1,0 +1,18 @@
+{
+  "_note": "Desk-owned simulator config for desk_export, mounted where rustish's simulator looks for strategies/autobot.json, so rustish's live autobot.json (not in git, modified 2026-12-14, 24/5 entry window, $0 minimum price) never shapes a desk test. Values: rustish's guard defaults as of commit b9ef4cd (before 2026-11-01) and bot_config's built-in capital, size and timeout, except the entry window, which is the desk's choice: regular hours only, 09:30-16:00 New York. desk_export --session-day also stops entries early enough that a strategy's max hold ends by 16:00. Frozen 2026-12-25; change it only as a new desk config version (ENGINE_MODE in scripts/desk_manager.py).",
+  "capital": 50000.0,
+  "position_pct": 0.10,
+  "entry_timeout_min": 5,
+  "limits": {
+    "max_position_pct": 0.25,
+    "max_positions": 8,
+    "max_exposure_pct": 1.0,
+    "daily_loss_limit_pct": 0.03,
+    "daily_loss_limit_usd": null,
+    "max_entries_per_day": 20,
+    "max_entries_per_minute": 4,
+    "entry_from": 570,
+    "entry_to": 960,
+    "min_price": 2.0
+  }
+}

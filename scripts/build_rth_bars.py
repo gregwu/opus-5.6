@@ -1,6 +1,11 @@
 """scripts/build_rth_bars.py: regular-hours N-minute bars from rustish's 1-minute SIP cache (read only).
 
     python scripts/build_rth_bars.py SOXL 30 [--cache DIR] [--out data/SOXL_30m_rth.csv]
+    python scripts/build_rth_bars.py AAPL 1 --extended --before 2026-11-01 --out data/minute_sip/AAPL_1m.csv
+
+--extended: the raw 1-minute bars from 04:00 to 16:00 New York (pre-market + regular), not resampled, index
+'timestamp' in UTC like data/minute/ (for backtests/fast_drop.py). --before DATE: drop every bar on or after
+DATE (New York date) when the file is built, e.g. a practice-only file that holds no exam rows at all.
 
 Source: rustish's Alpaca SIP minute cache, one Parquet file per symbol-month (default
 /home/greg/git/rustish/trading-platform/data/alpaca_1m/<SYM>/<YYYY-MM>.parquet; for SOXL it starts 2022-03).
@@ -48,11 +53,26 @@ def main(argv=None):
     ap.add_argument("minutes", type=int)
     ap.add_argument("--cache", default=CACHE)
     ap.add_argument("--out")
+    ap.add_argument("--extended", action="store_true")
+    ap.add_argument("--before")
     a = ap.parse_args(argv)
     if 390 % a.minutes:
         sys.exit("minutes must divide the 390-minute session (e.g. 5, 10, 15, 30, 65, 78, 130, 195)")
     out = a.out or os.path.join(os.path.dirname(__file__), "..", "data", f"{a.symbol.upper()}_{a.minutes}m_rth.csv")
-    bars = rth_bars(minute_bars(a.symbol, a.cache), a.minutes)
+    m = minute_bars(a.symbol, a.cache)
+    if a.before:
+        m = m[m.index.tz_convert("America/New_York").normalize().tz_localize(None) < pd.Timestamp(a.before)]
+    if a.extended:
+        if a.minutes != 1:
+            sys.exit("--extended writes 1-minute bars only")
+        ny = m.index.tz_convert("America/New_York")
+        t = ny.hour * 60 + ny.minute
+        bars = m[(t >= 240) & (t < 960)].copy()
+        bars.index = bars.index.tz_localize(None)
+        bars.index.name = "timestamp"
+    else:
+        bars = rth_bars(m, a.minutes)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     bars.to_csv(out)
     print(f"{out}: {len(bars)} bars, {bars.index[0]} .. {bars.index[-1]}")
 

@@ -110,8 +110,22 @@ def candidates(src=SRC):
                 universe = "gappers" if GAPPER.search(text) else "SOXL" if re.search(r"\bsoxl\b", text, re.I) else "liquid"
                 ename = "lab_" + re.sub(r"[^a-z0-9_]", "_", (s.get("name") or fn[:-5]).lower())[:36].strip("_")
                 model = s["strategy"] == "rules"   # decodes a trained rustish model: its training dates are not checked
+                # a regime_switch spec runs other lab specs by name (strategies/lab/<name>.json): they are frozen with
+                # it, and it is only as exam-clean as they are
+                refs = sorted({r.get("lab") for r in ((s.get("settings") or {}).get("regimes") or {}).values()
+                               if isinstance(r, dict) and r.get("lab")})
+                ref_paths = [os.path.join(d, f"{r}.json") for r in refs]
+                if any(not os.path.exists(p) for p in ref_paths):
+                    skipped.append((rel, "regime spec names a lab spec that is missing: " + ", ".join(refs)))
+                    continue
+                def changed_of(p):   # as for the spec itself: git history, else the spec's created_at
+                    with open(p) as fh:
+                        return last_changed(p) or (json.load(fh).get("created_at") or "")[:10]
+                ref_changed = [changed_of(p) for p in ref_paths]
+                if any(not c or c >= EXAM for c in ref_changed):
+                    clean = False
                 live = s.get("settings") is None      # rustish fills null settings from the live trader's CURRENT config
-                ok.append({"name": ename, "file": rel, "engine": True, "universe": universe, "src": path,
+                ok.append({"name": ename, "file": rel, "engine": True, "universe": universe, "src": path, "refs": ref_paths,
                            "unclean_why": ("uses a trained rustish model whose training data is not checked" if model else
                                            "no settings of its own: rustish uses the live trader's current settings, "
                                            "which may be tuned after the exam date" if live else ""),
@@ -193,6 +207,12 @@ def write_next(ideas_dir=os.path.join(ROOT, "ideas"), src=SRC):
         if not os.path.exists(path):
             if c.get("engine"):   # the frozen copy first: a card without its spec would be scored on nothing
                 os.makedirs(spec_dir, exist_ok=True)
+                lab_dir = os.path.join(os.path.dirname(spec_dir), "engine_config", "lab")
+                for ref in c.get("refs", []):   # named sub-specs, where desk_export looks: <strategies mount>/lab/
+                    os.makedirs(lab_dir, exist_ok=True)
+                    dst = os.path.join(lab_dir, os.path.basename(ref))
+                    if not os.path.exists(dst):   # frozen: an existing copy is never replaced
+                        shutil.copyfile(ref, dst)
                 shutil.copyfile(c["src"], os.path.join(spec_dir, c["name"] + ".json"))
             with open(path, "x", encoding="utf-8") as f:
                 f.write(card_text(c))

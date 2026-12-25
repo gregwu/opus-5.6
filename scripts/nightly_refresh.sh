@@ -9,7 +9,7 @@
 #   ETHUSDT 1h        Binance public mirror, no key            -> data/ETHUSDT_1h.csv
 #   ETHUSDT funding   Binance monthly archive, no key          -> data/ETHUSDT_1h_funding.csv
 #   SOXL + SOXX 1d    yfinance, no key                         -> data/SOXL_SOXX_1d.csv
-#   minute bars       your TimescaleDB, read-only; ONLY the DATABASE_URL line is taken from .env -> data/minute/
+#   minute bars       your TimescaleDB, read-only; DATABASE_URL from ~/.config/opus-desk/desk.env (else .env) -> data/minute/
 #   S&P 500 daily     same DB, today's members (data/sp500_members.csv)  -> data/sp500_daily.csv (desk manager panel rules)
 #   SOXL 30m          rustish's SIP minute cache, read-only            -> data/SOXL_30m_rth.csv (double_rsi)
 # Cron times are UTC on this box. 22:15 UTC = after the US close and the 21:30 Coach:
@@ -30,6 +30,14 @@ swap() {  # swap <new> <real>
   if [ "$new" -ge "$old" ] && [ "$new" -gt 0 ]; then mv "$1" "$2"; echo "   $2: $old -> $new rows"
   else echo "   $2: KEPT ($new new rows < $old old rows)"; return 1; fi
 }
+DESK_ENV="${DESK_ENV:-$HOME/.config/opus-desk/desk.env}"
+db_url() {  # the desk's private env file (outside the repo), else the DATABASE_URL line of .env; nothing else read
+  local f
+  for f in "$DESK_ENV" .env; do
+    sed -n 's/^\(export \)\{0,1\}DATABASE_URL=//p' "$f" 2>/dev/null | head -1 | sed "s/^[\"']//; s/[\"']\$//" | grep . && return 0
+  done
+  return 0
+}
 step() { echo "-- $1"; shift; if "$@"; then :; else echo "   FAILED: $*"; FAILED=$((FAILED+1)); fi; }
 
 eth() {
@@ -49,8 +57,8 @@ daily() {
 }
 minute() {
   local url
-  url="$(sed -n 's/^\(export \)\{0,1\}DATABASE_URL=//p' .env 2>/dev/null | head -1 | sed "s/^[\"']//; s/[\"']\$//")"
-  [ -n "$url" ] || { echo "   no DATABASE_URL line in .env"; return 1; }
+  url="$(db_url)"
+  [ -n "$url" ] || { echo "   no DATABASE_URL in $DESK_ENV or .env"; return 1; }
   mkdir -p "$TMP/minute"
   DATABASE_URL="$url" $PY scripts/fetch_minute_db.py --from 2026-08-01 --top 20 --rank-month 2026-10 \
     --out "$TMP/minute" >"$TMP/minute.log" 2>&1 || { tail -3 "$TMP/minute.log" | grep -v -i postgres; return 1; }
@@ -67,8 +75,8 @@ minute() {
 
 sp500() {
   local url
-  url="$(sed -n 's/^\(export \)\{0,1\}DATABASE_URL=//p' .env 2>/dev/null | head -1 | sed "s/^[\"']//; s/[\"']\$//")"
-  [ -n "$url" ] || { echo "   no DATABASE_URL line in .env"; return 1; }
+  url="$(db_url)"
+  [ -n "$url" ] || { echo "   no DATABASE_URL in $DESK_ENV or .env"; return 1; }
   DATABASE_URL="$url" $PY scripts/fetch_sp500_daily.py --out "$TMP/sp500.csv" >"$TMP/sp500.log" 2>&1 \
     || { tail -2 "$TMP/sp500.log" | grep -v -i postgres; return 1; }
   swap "$TMP/sp500.csv" data/sp500_daily.csv
