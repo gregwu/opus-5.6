@@ -144,3 +144,16 @@ VLLM_URL=http://127.0.0.1:8080/v1 VLLM_MODEL=loyal MODEL_CTX=65536 \
 
 Log: `logs/loyal-server.log`. PID file: `logs/loyal-server.pid`. Overrides:
 `LLAMA_DIR`, `LOYAL_MODEL`, `LOYAL_PORT`, `LOYAL_CTX`, `LOYAL_WAIT`.
+
+## Web access for local agents (Scout)
+
+`LOCAL_AGENT_WEB=1 scripts/local_agent.sh scout "..."` adds Hermes's `web_search` and `web_extract`, served by
+the self-hosted Firecrawl at `FIRECRAWL_URL` (default `http://127.0.0.1:3002`). No Claude API and no paid key.
+
+- The web calls run in the Hermes process. The agent's shell commands still run in the `--network=none` sandbox, without `.env`.
+- Hermes's private-address block is pinned on (`HERMES_ALLOW_PRIVATE_URLS=false` plus `security.allow_private_urls: false`).
+  `web_extract` refuses loopback, LAN and link-local URLs (tested 2026-12-25: 127.0.0.1:3000 and 192.168.1.1 were both blocked).
+- Remaining gap: Firecrawl itself follows redirects and runs page JavaScript in its own browser container, which can
+  reach the LAN. Closing that takes a firewall rule on Firecrawl's Docker network (needs sudo).
+- `scripts/scout_weekly.sh` (cron Sunday 14:00 UTC) writes at most 3 cards. `scripts/apply_allowlist.py --role scout` copies back
+  only NEW `ideas/<name>.md` cards that follow the template, cite a link and say "not tested" for every result field.

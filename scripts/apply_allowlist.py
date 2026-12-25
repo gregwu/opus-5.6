@@ -1,12 +1,18 @@
 """scripts/apply_allowlist.py: copy back ONLY what a sandboxed agent is allowed to add to the real desk.
 
-    python scripts/apply_allowlist.py <sandbox dir> [--repo .] [--dry-run]
+    python scripts/apply_allowlist.py <sandbox dir> [--repo .] [--dry-run] [--role coach|scout]
 
-Allowed (everything else is rejected and reported, never copied):
+Allowed for --role coach (the default; everything else is rejected and reported, never copied):
   journal/YYYY-MM-DD.md   a NEW file (an existing journal is never overwritten), at most 20 KB
   lessons.md              lines APPENDED to the end (the old text must be an exact prefix), at most 5 new lines;
                           the shipped '*(empty)*' placeholder row may be replaced by the first lesson
   reports/trials.csv      rows APPENDED with the same header and consecutive trial numbers
+
+Allowed for --role scout (and nothing else):
+  ideas/<name>.md         a NEW idea card, at most 5 per run and 8 KB each: only '# ' headings and
+                          '- **Field:** value' lines; Rule name = file name; Rule, Shape, Who is forced to trade,
+                          Data that tests it and Sources filled in, Sources with at least one http(s) link;
+                          Trial #, Practice, Exam and Skeptic verdict must say 'not tested' (an idea is not a result)
 
 The sandbox is a git repo whose first commit is the copy of the desk (scripts/local_agent.sh makes it),
 so "what the agent changed" is `git status` there. The checks compare against the REAL repo at apply
@@ -18,6 +24,11 @@ import argparse, csv, io, os, re, subprocess, sys
 JOURNAL = re.compile(r"^journal/\d{4}-\d{2}-\d{2}\.md$")
 MAX_JOURNAL_BYTES = 20_000
 MAX_LESSON_LINES = 5
+IDEA = re.compile(r"^ideas/([a-z][a-z0-9_]{1,40})\.md$")
+MAX_IDEA_BYTES, MAX_IDEAS = 8_000, 5
+CARD_LINE = re.compile(r"^- \*\*(.+?):\*\*\s*(.*)$")
+IDEA_REQUIRED = ("Rule (ONE sentence)", "Shape", "Who is forced to trade", "Data that tests it", "Sources")
+IDEA_UNTESTED = ("Trial #", "Practice", "Exam (after 2026-11-01)", "Skeptic verdict")
 
 
 def changed_files(sandbox):
@@ -77,20 +88,58 @@ def check_trials(tail, repo):
     return None
 
 
+def check_idea(rel, sandbox, repo):
+    name = IDEA.match(rel).group(1)
+    if os.path.exists(os.path.join(repo, rel)):
+        return f"{rel}: already exists in the repo; cards are never overwritten"
+    if os.path.getsize(os.path.join(sandbox, rel)) > MAX_IDEA_BYTES:
+        return f"{rel}: larger than {MAX_IDEA_BYTES} bytes"
+    fields = {}
+    for line in read(os.path.join(sandbox, rel)).splitlines():
+        if not line.strip() or line.startswith("# "):
+            continue
+        m = CARD_LINE.match(line)
+        if not m:
+            return f"{rel}: line is not '- **Field:** value': {line[:60]!r}"
+        fields[m.group(1).strip()] = m.group(2).strip()
+    if fields.get("Rule name", "").strip("`").strip() != name:
+        return f"{rel}: Rule name must be {name!r}"
+    missing = [f for f in IDEA_REQUIRED if not fields.get(f)]
+    if missing:
+        return f"{rel}: missing {', '.join(missing)}"
+    if not re.search(r"https?://", fields["Sources"]):
+        return f"{rel}: Sources has no http(s) link"
+    claimed = [f for f in IDEA_UNTESTED if fields.get(f, "not tested").lower() != "not tested"]
+    if claimed:
+        return f"{rel}: {', '.join(claimed)} must say 'not tested' (only a real backtest fills them)"
+    return None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("sandbox")
     ap.add_argument("--repo", default=os.path.join(os.path.dirname(__file__), ".."))
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--role", choices=("coach", "scout"), default="coach")
     a = ap.parse_args(argv)
     repo, sandbox = os.path.abspath(a.repo), os.path.abspath(a.sandbox)
-    applied, rejected = [], []
+    applied, rejected, ideas = [], [], 0
     for rel in changed_files(sandbox):
         src = os.path.join(sandbox, rel)
         if os.path.isdir(src) or not os.path.exists(src):
             rejected.append(f"{rel}: deleted or not a file")
             continue
-        if JOURNAL.match(rel):
+        if a.role == "scout":
+            why = check_idea(rel, sandbox, repo) if IDEA.match(rel) else f"{rel}: not on the scout allowlist"
+            if why is None and ideas >= MAX_IDEAS:
+                why = f"{rel}: more than {MAX_IDEAS} cards in one run"
+            if why is None:
+                ideas += 1
+                if not a.dry_run:
+                    os.makedirs(os.path.join(repo, "ideas"), exist_ok=True)
+                    with open(os.path.join(repo, rel), "x", encoding="utf-8") as f:
+                        f.write(read(src))
+        elif JOURNAL.match(rel):
             why = check_journal(rel, sandbox, repo)
             if why is None and not a.dry_run:
                 os.makedirs(os.path.join(repo, "journal"), exist_ok=True)

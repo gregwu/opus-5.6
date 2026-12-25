@@ -24,7 +24,14 @@ print(int((d["closed_at"].dt.strftime("%Y-%m-%d")==sys.argv[2]).sum()))' "$TRADE
 if [ "$N" -eq 0 ]; then echo "no paper trades closed on $DAY: no autopsy, no model call"; exit 0; fi
 [ -e "journal/$DAY.md" ] && { echo "journal/$DAY.md already exists: not overwriting"; exit 0; }
 
+read -r RULE KIND < <($PY scripts/paper_rule.py)
+if [ "$KIND" = champion ]; then
+  RULE_NOTE="These trades come from the playbook CHAMPION rule $RULE: a rule that passed the exam, so lessons here are about a real candidate."
+else
+  RULE_NOTE="These trades come from the DEMO rule $RULE (no rule has survived the exam yet): it only exercises the plumbing, so write lessons about execution and costs, not about whether the rule works."
+fi
 TASK="Nightly trade autopsy for $DAY ($N paper trade(s) closed that day) from $TRADES.
+$RULE_NOTE
 1. Run: python coach/autopsy.py $TRADES --date $DAY   (it drafts journal/$DAY.md)
 2. Correct the draft so every line is true for THIS log, then finish it:
    - In this paper log, expected_fill is the ENTRY price and actual_fill is the EXIT price. Paper fills have no

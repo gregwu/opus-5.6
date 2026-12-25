@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# scripts/scout_weekly.sh: the weekly Scout on the LOCAL model, with web search through self-hosted Firecrawl. PAPER ONLY.
+#
+#   scripts/scout_weekly.sh
+#
+# 1. runs the Scout role via scripts/local_agent.sh with LOCAL_AGENT_WEB=1:
+#    web_search / web_extract go through Firecrawl (127.0.0.1:3002) from the Hermes process, with Hermes's
+#    private-address block pinned on; the agent's commands still run in the --network=none sandbox, without .env
+# 2. copies back ONLY new idea cards, ideas/<name>.md (scripts/apply_allowlist.py --role scout: at most 5,
+#    template fields only, a source link required, results must say 'not tested'). Nothing else comes back.
+# A card is an idea, not a result: the Quant codes and backtests it, and the Skeptic reviews it, later.
+# No Claude API: the model is local vLLM. Cron times are UTC on this box. Sunday 14:00 UTC:
+#   0 14 * * 0 PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin /home/greg/git/opus-5.6/scripts/scout_weekly.sh >> /home/greg/git/opus-5.6/logs/scout_weekly.log 2>&1
+set -euo pipefail
+cd "$(dirname "$0")/.."
+PY=.venv/bin/python
+echo "== $(date -u +%FT%TZ) weekly scout"
+
+TASK="Weekly idea hunt for the markets this desk has data for: ETHUSDT (hourly prices and funding rates, Binance)
+and SOXL / SOXX (US semiconductor ETFs: hourly, daily and minute bars).
+1. Read playbook.md, lessons.md and every card in ideas/ first. Skip any idea already there or already killed.
+2. Use web_search and web_extract to find what moved these markets in the last 7 days and WHO was forced to trade
+   (funding resets, liquidations, ETF rebalances, option expiries, index changes, scheduled data). Cite every URL.
+3. Write at most 3 NEW idea cards, one file each, ideas/<rule_name>.md (rule_name: lowercase letters, digits, _).
+   Copy the format of templates/idea-card.md EXACTLY: a '# ' title line, then only '- **Field:** value' lines:
+   - **Rule (ONE sentence):** a mechanical rule using only data from BEFORE the bar it trades
+   - **Rule name:** <rule_name>  (the same as the file name)
+   - **Shape:** trend or snap-back
+   - **Who is forced to trade:**
+   - **Data that tests it:** a file that exists in data/ (look) or 'needs new data: <what>'
+   - **Sources:** the URLs you actually read
+   - **Caveats:**
+   - **Trial #:** not tested
+   - **Practice:** not tested
+   - **Exam (after 2026-11-01):** not tested
+   - **Skeptic verdict:** not tested
+4. Do not backtest, do not log trials, do not predict prices, do not edit any other file."
+
+SBFILE=$(mktemp)
+trap 'rm -f "$SBFILE"' EXIT
+set +e
+LOCAL_AGENT_WEB=1 LOCAL_AGENT_SANDBOX_FILE="$SBFILE" MAX_TURNS="${MAX_TURNS:-40}" scripts/local_agent.sh scout "$TASK"
+STATUS=$?
+set -e
+SANDBOX=$(cat "$SBFILE" 2>/dev/null || true)
+if [ "$STATUS" -ne 0 ] || [ -z "$SANDBOX" ]; then echo "scout run failed (exit $STATUS): nothing applied"; exit 1; fi
+echo "== allowlist"
+$PY scripts/apply_allowlist.py --role scout "$SANDBOX"
+$PY scripts/status_page.py >/dev/null 2>&1 || true

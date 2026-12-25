@@ -131,10 +131,8 @@ const NODES = [
     "<b>Allowlist copy-back</b>Nothing the agent writes reaches the real repo except:<ul><li>a new <code>journal/YYYY-MM-DD.md</code> (never overwrites)</li><li>up to 5 lines appended to <code>lessons.md</code></li><li>rows appended to <code>trials.csv</code> with consecutive numbers</li></ul>Everything else is rejected and logged."),
   N("journal", "d", 1090, 575, 140, 46, "journal/ · lessons", "+ trials.csv",
     "<b>What the Coach leaves behind</b>One autopsy file per day, plus lessons, which the Scout reads before its next idea (the dashed purple line)."),
-  N("vllm", "d", 690, 645, 140, 44, "vLLM · Qwen", "127.0.0.1:8000",
+  N("vllm", "d", 770, 645, 140, 44, "vLLM · Qwen", "127.0.0.1:8000",
     "<b>Current local model</b><code>nvidia/Qwen3.6-35B-A3B-NVFP4</code> in the <code>qwen-vllm</code> Docker container, listening on localhost only."),
-  N("loyal", "d", 850, 645, 140, 44, "llama.cpp · Loyal", "127.0.0.1:8080 (trial)",
-    "<b>Candidate model</b><code>loyal-6gb.gguf</code> on a patched llama.cpp build. It is being compared with Qwen and replaces it only if it wins on accuracy, write-up errors and run time."),
 
   // 5 · Visibility
   N("cron3", "e", 130, 735, 150, 48, "cron every 10 min", "regenerates page",
@@ -157,7 +155,7 @@ const EDGES = [
   E("M280,446 L310,446"), E("M460,446 L490,446"), E("M640,446 L670,446"), E("M820,446 L850,446"), E("M1000,446 L1030,446"),
   E("M1105,472 L1105,525 L520,525 L520,575"),
   E("M270,598 L290,598"), E("M430,598 L450,598"), E("M590,598 L610,598"), E("M750,598 L770,598"), E("M910,598 L930,598"), E("M1070,598 L1090,598"),
-  E("M760,645 L820,621"), E("M920,645 L860,621"),
+  E("M840,645 L840,621"),
   E("M280,759 L310,759"), E("M460,759 L490,759"),
   E("M1230,598 L1258,598 L1258,196 L170,196 L170,228", true),
 ];

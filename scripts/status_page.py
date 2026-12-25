@@ -13,23 +13,29 @@ sys.path.insert(0, ROOT)
 UTC = dt.timezone.utc
 
 # Cron schedules in UTC (this box's vixie-cron ignores CRON_TZ). Weekdays only. (minute, hours)
+# "days": weekday numbers (Mon=0), default Mon-Fri. "since": when the cron line went in (UTC); a slot before it
+# was never due, so a job that has not run yet shows WAITING instead of NEVER RAN.
+WEEKDAYS = range(5)
 SCHEDULES = {
     "SOXL paper step": {"log": "logs/soxl_paper.log", "slots": [(35, range(14, 21)), (5, (20, 21))]},
-    "Nightly Coach": {"log": "logs/nightly_coach.log", "slots": [(30, (21,))]},
+    "Nightly Coach": {"log": "logs/nightly_coach.log", "slots": [(30, (21,))], "since": "2026-12-25T19:20"},
+    "Nightly data refresh": {"log": "logs/nightly_refresh.log", "slots": [(15, (22,))], "since": "2026-12-25T21:30"},
+    "Weekly re-score": {"log": "logs/weekly_rescore.log", "slots": [(0, (13,))], "days": (5,), "since": "2026-12-25T21:30"},
+    "Weekly Scout": {"log": "logs/scout_weekly.log", "slots": [(0, (14,))], "days": (6,), "since": "2026-12-25T21:30"},
 }
 GRACE = dt.timedelta(minutes=10)
-SERVERS = [("vLLM (Qwen) :8000", "http://127.0.0.1:8000/v1/models"),
-           ("llama.cpp (Loyal) :8080", "http://127.0.0.1:8080/health")]
+# The local model servers the agents use. (Loyal on :8080 was dropped 2026-12-25 after losing to Qwen.)
+SERVERS = [("vLLM (Qwen) :8000", "http://127.0.0.1:8000/v1/models")]
 RUN_HEADER = re.compile(r"^== (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})Z")
 
 
 # ---- pure helpers (tested) ----------------------------------------------------------------------
-def last_expected(now, slots):
-    """Most recent scheduled weekday slot at or before now - GRACE, or None if none in the last 8 days."""
+def last_expected(now, slots, days=WEEKDAYS):
+    """Most recent scheduled slot (on `days`) at or before now - GRACE, or None if none in the last 8 days."""
     t = now - GRACE
     for back in range(0, 8 * 24 * 60):
         c = (t - dt.timedelta(minutes=back)).replace(second=0, microsecond=0)
-        if c.weekday() < 5 and any(c.minute == m and c.hour in hrs for m, hrs in slots):
+        if c.weekday() in days and any(c.minute == m and c.hour in hrs for m, hrs in slots):
             return c
     return None
 
@@ -46,11 +52,14 @@ def log_runs(text):
     return runs
 
 
-def job_health(now, slots, runs):
-    """('OK'|'LATE'|'NEVER RAN', last run time, expected time)."""
-    exp = last_expected(now, slots)
+def job_health(now, slots, runs, days=WEEKDAYS, since=None):
+    """('OK'|'LATE'|'NEVER RAN'|'WAITING', last run time, expected time). WAITING: no run yet and no slot due
+    since the job was installed (`since`, an aware datetime)."""
+    exp = last_expected(now, slots, days)
     last = runs[-1][0] if runs else None
     if last is None:
+        if since is not None and (exp is None or exp < since):
+            return "WAITING", None, exp
         return "NEVER RAN", None, exp
     if exp is not None and last < exp - dt.timedelta(minutes=1):
         return "LATE", last, exp
@@ -161,7 +170,7 @@ def rule_link(name, has_card):
 
 def badge(s):
     color = {"OK": "#1a7f37", "UP": "#1a7f37", "PASS": "#1a7f37", "PROMOTED": "#1a7f37",
-             "LATE": "#b35900", "PAPER": "#555"}.get(s, "#b42318")
+             "LATE": "#b35900", "PAPER": "#555", "WAITING": "#6e7781", "CANDIDATE": "#1a7f37"}.get(s, "#b42318")
     return f'<span class="b" style="background:{color}">{E(s)}</span>'
 
 
@@ -183,8 +192,9 @@ def build(now):
     hrows = []
     for name, cfg in SCHEDULES.items():
         runs = log_runs(read(cfg["log"]))
-        state, last, exp = job_health(now, cfg["slots"], runs)
-        if state != "OK":
+        since = dt.datetime.fromisoformat(cfg["since"]).replace(tzinfo=UTC) if cfg.get("since") else None
+        state, last, exp = job_health(now, cfg["slots"], runs, cfg.get("days", WEEKDAYS), since)
+        if state not in ("OK", "WAITING"):
             warnings.append(f"{name}: {state} (last run {fmt(last)}, expected by {fmt(exp)})")
         outcome = E(runs[-1][1][-1]) if runs and len(runs[-1][1]) > 1 else "–"
         hrows.append([E(name), badge(state), fmt(last), fmt(exp), f"<code>{outcome}</code>"])
