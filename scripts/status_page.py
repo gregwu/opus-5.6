@@ -219,7 +219,8 @@ def build(now):
     for path in sorted(glob.glob(os.path.join(ROOT, "ideas", "*.md"))):
         f = parse_card(open(path, encoding="utf-8", errors="replace").read())
         cards[card_rule(f, os.path.splitext(os.path.basename(path))[0])] = f
-    catalog = rule_catalog(read("backtests/run.py"))
+    catalog = [r for path in sorted(glob.glob(os.path.join(ROOT, "backtests", "*.py")))
+               for r in rule_catalog(open(path, encoding="utf-8").read())]  # every module's RULES dict
     coded = {r["name"] for r in catalog}
 
     def idea_cell(card, doc):
@@ -229,7 +230,7 @@ def build(now):
                 f"</span> · <i>Why:</i> {inline_md(card.get('Who is forced to trade', 'not recorded'))}")
 
     def card_details(card):
-        keys = ["Data that tests it", "Sources", "Skeptic verdict"]
+        keys = ["Data that tests it", "Sources", "Caveats", "Skeptic verdict"]
         return "".join(f"<p><b>{E(k)}:</b> {inline_md(card[k])}</p>" for k in keys if card and card.get(k))
 
     rr = []
@@ -254,8 +255,8 @@ def build(now):
             rr.append([f"<code>{E(name)}</code>", idea_cell(card, ""), "–", '<span class=m>–</span>',
                        '<span class=m>–</span>', '<span class=b style="background:#6e7781">NOT CODED</span>',
                        f"<details><summary>card</summary>{card_details(card)}</details>"])
-    out.append("<h3>Ideas &amp; rules under test</h3><p class=m>Each idea (from <code>ideas/</code>), the rule that "
-               "tests it (<code>backtests/run.py</code>) and its latest result (<code>reports/trials.csv</code>). "
+    out.append("<h3 id=ideas>Ideas &amp; rules under test</h3><p class=m>Each idea (from <code>ideas/</code>), the rule that "
+               "tests it (<code>backtests/</code>) and its latest result (<code>reports/trials.csv</code>). "
                "Costs 0.1% per side; exam = data after 2026-11-01. Open a row for the idea's data, sources and "
                "Skeptic verdict, every trial, and the rule's code.</p>"
                + table(["Rule", "Idea", "Latest", "Practice t", "Exam t", "Verdict", "History & code"], rr)
@@ -288,12 +289,19 @@ def build(now):
 
     warn = ("<div class=w><b>Needs attention</b><ul>" + "".join(f"<li>{E(w)}</li>" for w in warnings) + "</ul></div>"
             if warnings else "<div class=ok>All scheduled parts ran on time.</div>")
-    css = ("body{font:14px/1.45 system-ui,sans-serif;max-width:1100px;margin:24px auto;padding:0 16px;color:#1f2328}"
-           "table{border-collapse:collapse;width:100%;margin:6px 0 14px}th,td{border-bottom:1px solid #d0d7de;"
-           "padding:5px 8px;text-align:left;vertical-align:top}th{background:#f6f8fa}code,pre{font-size:12px}"
-           "pre{background:#f6f8fa;padding:10px;white-space:pre-wrap}.rules>tbody>tr>td:nth-child(2){min-width:380px}.rules>tbody>tr>td:nth-child(7){width:34%}details summary{cursor:pointer;color:#0969da;white-space:nowrap}details[open]{margin-top:4px}.b{color:#fff;border-radius:4px;padding:1px 6px;"
-           "font-size:12px}.w{background:#fff4e5;border:1px solid #b35900;padding:8px 12px}.ok{background:#e6f4ea;"
-           "border:1px solid #1a7f37;padding:8px 12px}.m{color:#57606a}")
+    # black theme, to sit inside the rustish dashboard (#0d0d0d page, like its own background)
+    css = ("html{color-scheme:dark;background:#0d0d0d}"
+           "body{font:14px/1.45 system-ui,sans-serif;max-width:1100px;margin:24px auto;padding:0 16px;"
+           "color:#e6edf3;background:#0d0d0d}a{color:#58a6ff}h1,h2,h3{color:#f0f6fc}"
+           "table{border-collapse:collapse;width:100%;margin:6px 0 14px}th,td{border-bottom:1px solid #30363d;"
+           "padding:5px 8px;text-align:left;vertical-align:top}th{background:#161b22;color:#c9d1d9}"
+           "code,pre{font-size:12px;color:#d2a8ff}pre{background:#161b22;color:#e6edf3;padding:10px;"
+           "white-space:pre-wrap;border:1px solid #30363d;border-radius:6px}"
+           ".rules>tbody>tr>td:nth-child(2){min-width:380px}.rules>tbody>tr>td:nth-child(7){width:34%}"
+           "details summary{cursor:pointer;color:#58a6ff;white-space:nowrap}details[open]{margin-top:4px}"
+           ".b{color:#fff;border-radius:4px;padding:1px 6px;font-size:12px}"
+           ".w{background:#2b1d0a;border:1px solid #b35900;padding:8px 12px;border-radius:6px}"
+           ".ok{background:#0f2417;border:1px solid #1a7f37;padding:8px 12px;border-radius:6px}.m{color:#8b949e}")
     return (f"<!doctype html><html><head><meta charset=utf-8><meta http-equiv=refresh content=300>"
             f"<title>Desk status</title><style>{css}</style></head><body><h1>Desk status</h1>"
             f"<p class=m>Generated {fmt(now)} · paper trading only · read-only page · <a href=flow>system flow diagram</a></p>{warn}{''.join(out)}</body></html>")

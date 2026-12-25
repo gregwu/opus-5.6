@@ -5,32 +5,34 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Desk system flow</title>
 <style>
-  :root { --ink:#1f2328; --muted:#57606a; --line:#57606a; --bg:#ffffff; }
+  :root { --ink:#e6edf3; --muted:#8b949e; --line:#8b949e; --bg:#0d0d0d; color-scheme: dark; }
+  html { background: var(--bg); }
+  a { color: #58a6ff; }
   body { font: 14px/1.45 system-ui, sans-serif; color: var(--ink); background: var(--bg); margin: 20px auto; max-width: 1320px; padding: 0 12px; }
   h1 { font-size: 20px; margin: 0 0 4px; }
   p.m { color: var(--muted); margin: 0 0 10px; }
   svg { width: 100%; height: auto; display: block; }
   .band rect { stroke: none; }
-  .band text { font-size: 12px; font-weight: 600; fill: #3b4048; }
+  .band text { font-size: 12px; font-weight: 600; fill: #c9d1d9; }
   .node { cursor: help; outline: none; }
   .node rect { stroke-width: 1.4; rx: 7; }
   .node .t { font-size: 12.5px; font-weight: 600; fill: var(--ink); }
   .node .s { font-size: 10.5px; fill: var(--muted); }
-  .node:hover rect, .node:focus rect, .node.on rect { stroke-width: 2.6; filter: drop-shadow(0 2px 4px rgba(0,0,0,.18)); }
+  .node:hover rect, .node:focus rect, .node.on rect { stroke-width: 2.6; filter: drop-shadow(0 0 6px rgba(88,166,255,.35)); }
   .edge { fill: none; stroke: var(--line); stroke-width: 1.5; marker-end: url(#arrow); }
-  .edge.fb { stroke-dasharray: 5 4; stroke: #8250df; marker-end: url(#arrowP); }
+  .edge.fb { stroke-dasharray: 5 4; stroke: #a371f7; marker-end: url(#arrowP); }
   .edge.dim { opacity: .15; }
   .node.dim { opacity: .3; }
-  .grp { fill: none; stroke: #9aa4ae; stroke-dasharray: 4 3; rx: 9; }
-  #tip { position: fixed; z-index: 10; max-width: 380px; background: #1f2328; color: #f6f8fa; padding: 10px 12px; border-radius: 8px;
-         font-size: 13px; line-height: 1.45; box-shadow: 0 6px 20px rgba(0,0,0,.25); pointer-events: none; opacity: 0; transition: opacity .12s; }
+  .grp { fill: none; stroke: #484f58; stroke-dasharray: 4 3; rx: 9; }
+  #tip { position: fixed; z-index: 10; max-width: 380px; background: #262c36; color: #f0f6fc; border: 1px solid #484f58; padding: 10px 12px; border-radius: 8px;
+         font-size: 13px; line-height: 1.45; box-shadow: 0 6px 24px rgba(0,0,0,.6); pointer-events: none; opacity: 0; transition: opacity .12s; }
   #tip.show { opacity: 1; }
   #tip b { display: block; font-size: 14px; margin-bottom: 4px; }
   #tip code { background: rgba(255,255,255,.12); padding: 0 3px; border-radius: 3px; font-size: 12px; }
   #tip ul { margin: 4px 0 0 16px; padding: 0; }
   .legend { display: flex; gap: 18px; flex-wrap: wrap; color: var(--muted); font-size: 12.5px; margin: 6px 0 12px; }
-  .legend span::before { content: ""; display: inline-block; width: 26px; height: 0; border-top: 2px solid #57606a; vertical-align: middle; margin-right: 6px; }
-  .legend span.fb::before { border-top: 2px dashed #8250df; }
+  .legend span::before { content: ""; display: inline-block; width: 26px; height: 0; border-top: 2px solid #8b949e; vertical-align: middle; margin-right: 6px; }
+  .legend span.fb::before { border-top: 2px dashed #a371f7; }
   .legend span.lock::before { border: 0; content: "🔒"; width: auto; }
 </style>
 </head>
@@ -41,13 +43,13 @@
   <span>data / control flow</span>
   <span class="fb">feedback (lessons, next focus)</span>
   <span class="lock">only the human may edit</span>
-  <a href="status">→ live status page</a>
+  <a href="status" target="_top">→ live status page</a>
 </div>
 
 <svg id="flow" viewBox="0 0 1280 815" role="img" aria-label="Desk system flow diagram">
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#57606a"/></marker>
-    <marker id="arrowP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8250df"/></marker>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8b949e"/></marker>
+    <marker id="arrowP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a371f7"/></marker>
   </defs>
   <g id="bands"></g>
   <g id="edges"></g>
@@ -57,11 +59,11 @@
 
 <script>
 const LANES = {
-  a: { y: 35,  h: 120, fill: "#eef6ff", stroke: "#0969da", label: ["1 · Data"] },
-  b: { y: 205, h: 160, fill: "#f3efff", stroke: "#8250df", label: ["2 · Research", "loop"] },
-  c: { y: 395, h: 105, fill: "#eaf7ee", stroke: "#1a7f37", label: ["3 · Paper", "trading", "(no AI)"] },
-  d: { y: 545, h: 155, fill: "#fff6e8", stroke: "#bf6a02", label: ["4 · Nightly", "Coach", "(local LLM)"] },
-  e: { y: 712, h: 90,  fill: "#f6f8fa", stroke: "#6e7781", label: ["5 · Visibility"] },
+  a: { y: 35,  h: 120, fill: "#0c1a2e", stroke: "#388bfd", label: ["1 · Data"] },
+  b: { y: 205, h: 160, fill: "#1a1433", stroke: "#a371f7", label: ["2 · Research", "loop"] },
+  c: { y: 395, h: 105, fill: "#0c2216", stroke: "#3fb950", label: ["3 · Paper", "trading", "(no AI)"] },
+  d: { y: 545, h: 155, fill: "#2a1a07", stroke: "#d29922", label: ["4 · Nightly", "Coach", "(local LLM)"] },
+  e: { y: 712, h: 90,  fill: "#161b22", stroke: "#8b949e", label: ["5 · Visibility"] },
 };
 
 const N = (id, lane, x, y, w, h, t, s, tip) => ({ id, lane, x, y, w, h, t, s, tip });
@@ -179,7 +181,7 @@ const nodeEls = {};
 for (const n of NODES) {
   const L = LANES[n.lane];
   const g = el("g", { class: "node", tabindex: 0, "data-id": n.id, role: "button", "aria-label": n.t + ": " + n.s }, nodesG);
-  el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: "#fff", stroke: L.stroke }, g);
+  el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: "#0d1117", stroke: L.stroke }, g);
   const t = el("text", { class: "t", x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle" }, g); t.textContent = n.t;
   const s = el("text", { class: "s", x: n.x + n.w / 2, y: n.y + n.h / 2 + 12, "text-anchor": "middle" }, g); s.textContent = n.s;
   nodeEls[n.id] = { g, n };

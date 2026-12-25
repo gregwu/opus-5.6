@@ -17,6 +17,7 @@ from live.run import already_done, load_state, pending_bars, step  # noqa: E402
 from fetch_yf import closed_only, to_desk_format  # noqa: E402
 from apply_allowlist import main as apply_allowlist  # noqa: E402
 import status_page as SP  # noqa: E402
+from backtests import fast_drop as FD  # noqa: E402
 import datetime as dt  # noqa: E402
 import shutil, subprocess  # noqa: E402
 
@@ -342,6 +343,54 @@ class TestStatusPage(unittest.TestCase):
         text = "| Date | Lesson |\n|---|---|\n| – | *(empty)* |\n| 2026-12-23 | a <b>lesson</b> |\n"
         self.assertEqual(SP.md_table_rows(text), [["2026-12-23", "a <b>lesson</b>"]])
         self.assertNotIn("<b>", SP.E("a <b>lesson</b>"))  # model text is escaped before it reaches the page
+
+
+def _fd_synth(seed=1, days=4):
+    """1m bars 04:00-16:00 ET with a 10:00-10:30 slide and a heavy-volume flush at 10:30 each day."""
+    rng = np.random.default_rng(seed)
+    frames = []
+    for dd in pd.bdate_range("2026-11-02", periods=days):
+        et = pd.date_range(dd + pd.Timedelta(hours=4), dd + pd.Timedelta(hours=16), freq="1min",
+                           inclusive="left", tz="America/New_York")
+        n, m = len(et), et.hour * 60 + et.minute
+        r = rng.normal(0, 0.0008, n)
+        r[(m >= 600) & (m < 630)] -= 0.0015
+        r[np.flatnonzero(m == 630)] -= 0.02
+        c = 100 * np.exp(np.cumsum(r)); o = np.r_[c[0], c[:-1]]
+        v = rng.integers(800, 1200, n).astype(float); v[m == 630] = 20000
+        frames.append(pd.DataFrame({"open": o, "high": np.maximum(o, c) * 1.0003, "low": np.minimum(o, c) * 0.9997,
+                                    "close": c, "volume": v}, index=et.tz_convert("UTC").tz_localize(None)))
+    return pd.concat(frames)
+
+
+class TestFastDrop(unittest.TestCase):
+    def test_fires_on_the_flush_only(self):
+        d = _fd_synth()
+        sig = FD.rule_fast_drop(d)
+        self.assertGreater(sig.sum(), 0)
+        et = sig[sig].index.tz_localize("UTC").tz_convert("America/New_York")
+        self.assertTrue(all(9 * 60 + 30 <= h * 60 + mi < 12 * 60 for h, mi in zip(et.hour, et.minute)))
+
+    def test_no_peek(self):
+        d = _fd_synth(seed=3)
+        full = FD.rule_fast_drop(d)
+        for cut in full[full].index:  # cutting every later bar must not change any signal up to the cut
+            part = FD.rule_fast_drop(d.loc[:cut])
+            pd.testing.assert_series_equal(part, full.loc[:cut], check_names=False)
+
+    def test_stop_and_time_exits(self):
+        idx = pd.date_range("2026-11-02 15:00", periods=80, freq="1min")
+        d = pd.DataFrame({"open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0, "volume": 1.0}, index=idx)
+        sig = pd.Series(False, index=idx); sig.iloc[0] = True
+        t = FD.trades(d, sig)[0]  # signal low 99.5 -> stop 99.2015, never reached: time exit after 60 bars
+        self.assertEqual((t["why"], pd.Timestamp(t["exit_at"])), ("time", idx[60]))
+        self.assertAlmostEqual(t["net"], -0.002)
+        d.iloc[5, d.columns.get_loc("low")] = 98.0; d.iloc[5, d.columns.get_loc("open")] = 99.0
+        t = FD.trades(d, sig)[0]  # opened below the stop (a gap): filled at the open, not the stop
+        self.assertEqual(t["why"], "stop"); self.assertAlmostEqual(t["exit"], 99.0)
+        d.iloc[5, d.columns.get_loc("open")] = 99.8
+        t = FD.trades(d, sig)[0]  # opened above it and traded through: filled at the stop
+        self.assertAlmostEqual(t["exit"], 99.5 * 0.997)
 
 
 if __name__ == "__main__":

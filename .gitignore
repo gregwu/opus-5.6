@@ -12,3 +12,4 @@ Cargo.lock
 logs/
 reports/.soxl_paper.lock
 reports/status.html
+data/minute/
