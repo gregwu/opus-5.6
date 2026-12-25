@@ -25,4 +25,5 @@ python3 backtests/run.py data/demo_ETHUSDT_1h.csv 1 2026-11-01
 python3 scripts/weekly_review.py
 python3 live/run.py --once
 python3 -m unittest discover -s tests -v
+scripts/local_agent.sh quant "<task>"    # one role on a local vLLM model, in a sandbox (opus/local-llm.md)
 ```

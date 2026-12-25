@@ -4,8 +4,11 @@ __pycache__/
 .env
 secrets/
 target/
-reports/paper_state.json
+reports/paper_state*.json
 .DS_Store
-reports/paper_trades.csv
+reports/paper_trades*.csv
 reports/bandit.json
 Cargo.lock
+logs/
+reports/.soxl_paper.lock
+reports/status.html
