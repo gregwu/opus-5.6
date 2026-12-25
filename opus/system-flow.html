@@ -84,11 +84,11 @@ const NODES = [
 
   // 2 · Research loop
   N("scout", "b", 130, 228, 150, 52, "Scout", "idea with a reason",
-    "<b>Scout</b>Finds strategy ideas that come with an economic reason and writes each one as a testable rule. It reads <code>playbook.md</code> and <code>lessons.md</code> first. It can never touch money.<br><br>Runs as a Claude Code subagent (<code>.claude/agents/scout.md</code>) or locally: <code>scripts/local_agent.sh scout \"…\"</code>."),
+    "<b>Scout</b>Finds strategy ideas that come with an economic reason and writes each one as a testable rule. It reads <code>playbook.md</code> and <code>lessons.md</code> first. It can never touch money. The Quant saves each idea as a card in <code>ideas/</code>; the status page shows it next to its rule.<br><br>Runs as a Claude Code subagent (<code>.claude/agents/scout.md</code>) or locally: <code>scripts/local_agent.sh scout \"…\"</code>."),
   N("quant", "b", 310, 228, 150, 52, "Quant", "rule → code",
-    "<b>Quant</b>Turns the idea into a rule function in <code>backtests/run.py</code>, writes a no-peek test, runs the backtest, and logs the trial. It never grades its own work."),
+    "<b>Quant</b>Turns the idea into a rule function in <code>backtests/run.py</code>, writes a no-peek test, runs the backtest, and logs the trial. It never grades its own work.<br><br>Every rule with its latest score, trial history and code: Status page → <i>Rules under test</i>."),
   N("backtest", "b", 490, 228, 150, 52, "Backtester", "backtests/run.py",
-    "<b>Honest backtester</b><ul><li>0.1% cost per side (fees + spread + slippage) on every trade</li><li>Practice/exam split at 2026-11-01</li><li>Pass bar: t-stat above max(3, luck bar for the number of trials so far)</li><li>Needs at least 100 trades</li></ul>"),
+    "<b>Honest backtester</b><ul><li>0.1% cost per side (fees + spread + slippage) on every trade</li><li>Practice/exam split at 2026-11-01</li><li>Pass bar: t-stat above max(3, luck bar for the number of trials so far)</li><li>Needs at least 100 trades</li></ul>Current results for each rule: Status page → <i>Rules under test</i>."),
   N("trials", "b", 670, 228, 150, 52, "reports/trials.csv", "every idea, append-only",
     "<b>Trial log</b>Every idea and every change gets a row, including failures. The trial count raises the luck bar: the more ideas tried, the higher the t-stat a new one needs. 16 trials are logged so far."),
   N("skeptic", "b", 850, 228, 150, 52, "Skeptic", "tries to kill it",

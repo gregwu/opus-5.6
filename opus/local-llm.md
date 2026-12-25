@@ -124,3 +124,23 @@ One benchmark is not a guarantee. Re-run it when you change the model.
 - **`vLLM not answering`.** The server is still loading. Check `docker logs qwen-vllm`.
 - **An agent container left running.** The script removes containers from its image that started during
   the run. Others: `docker ps --filter ancestor=desk-sandbox:py312`.
+
+## Optional: Loyal 6GB on llama.cpp (port 8080)
+
+`loyal-6gb.gguf` is a ternary GGUF that needs the patched llama.cpp build in
+`~/llama.cpp-loyal` (vLLM and stock llama.cpp decode it wrongly). It was
+benchmarked against Qwen on 2026-12-25 and **lost**: it reproduced the backtest
+lines, but reported a wrong net return, never reached a verdict, and was
+stopped after 55 minutes looping (Qwen: correct numbers in about 7 minutes;
+Loyal decodes at about 17–21 tok/s against Qwen's ~76). It uses much less GPU
+memory (about 10 GB). Qwen stays the default.
+
+```bash
+scripts/loyal/start.sh   # start, or restart if running; waits until /health is ok
+scripts/loyal/stop.sh    # SIGTERM, then SIGKILL after 30s
+VLLM_URL=http://127.0.0.1:8080/v1 VLLM_MODEL=loyal MODEL_CTX=65536 \
+  scripts/local_agent.sh coach "..."
+```
+
+Log: `logs/loyal-server.log`. PID file: `logs/loyal-server.pid`. Overrides:
+`LLAMA_DIR`, `LOYAL_MODEL`, `LOYAL_PORT`, `LOYAL_CTX`, `LOYAL_WAIT`.

@@ -304,6 +304,40 @@ class TestStatusPage(unittest.TestCase):
         self.assertEqual(SP.job_health(self.t("2026-12-24 17:00"), self.SOXL, runs)[0], "LATE")  # 16:35 missed
         self.assertEqual(SP.job_health(self.t("2026-12-24 17:00"), self.SOXL, [])[0], "NEVER RAN")
 
+    def test_rule_catalog_reads_rules_without_running_them(self):
+        src = 'import sys\nsys.exit(1)\ndef rule_a(d):\n    """Buy A.\n\n    More."""\n    return d\n' \
+              'def helper(d):\n    return d\nRULES = {"a": rule_a}\n'
+        cat = SP.rule_catalog(src)
+        self.assertEqual([r["name"] for r in cat], ["a"])  # helper is not a rule; sys.exit never ran
+        self.assertTrue(cat[0]["doc"].startswith("Buy A.") and cat[0]["code"].startswith("def rule_a"))
+
+    def test_trials_for_whole_word_and_gates(self):
+        tr = [{"idea": "trend50 on ETH"}, {"idea": "trend50_funding on ETH"},
+              {"idea": "challenger trend50_funding vs trend50"}]
+        tests, gates = SP.trials_for("trend50", tr)
+        self.assertEqual([t["idea"] for t in tests], ["trend50 on ETH"])
+        self.assertEqual(gates, [])
+        tests, gates = SP.trials_for("trend50_funding", tr)
+        self.assertEqual(len(tests), 1); self.assertEqual(len(gates), 1)
+
+    def test_note_t(self):
+        n = "practice unchanged t=2.63; exam: out of market all 35 days, t=-1.00 is an artifact"
+        self.assertEqual(SP.note_t(n, "practice"), 2.63)
+        self.assertEqual(SP.note_t(n, "exam"), -1.0)
+        self.assertIsNone(SP.note_t("", "exam"))
+
+    def test_idea_card_parse_and_join(self):
+        text = "# Idea card\n\n- **Rule (ONE sentence):** Buy X.\n- **Rule name:** `trend50`\n- **Shape:** trend\n"
+        f = SP.parse_card(text)
+        self.assertEqual(f["Rule (ONE sentence)"], "Buy X.")
+        self.assertEqual(SP.card_rule(f, "file_stem"), "trend50")
+        self.assertEqual(SP.card_rule({"Rule name": "(once coded)"}, "file_stem"), "file_stem")
+
+    def test_inline_md_escapes_first(self):
+        out = SP.inline_md("*why* `rule` <script>x</script>")
+        self.assertIn("<i>why</i>", out); self.assertIn("<code>rule</code>", out)
+        self.assertNotIn("<script>", out)
+
     def test_markdown_rows_skip_header_and_placeholder(self):
         text = "| Date | Lesson |\n|---|---|\n| – | *(empty)* |\n| 2026-12-23 | a <b>lesson</b> |\n"
         self.assertEqual(SP.md_table_rows(text), [["2026-12-23", "a <b>lesson</b>"]])

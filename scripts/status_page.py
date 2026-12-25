@@ -6,7 +6,7 @@
 Reads only local files and two localhost health endpoints. Every piece of text that came from a file or an
 agent is HTML-escaped (journal entries and lessons are model output). Cron regenerates it every 10 minutes.
 """
-import argparse, csv, datetime as dt, glob, html, json, os, re, sys, urllib.request
+import argparse, ast, csv, datetime as dt, glob, html, json, os, re, sys, urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
@@ -96,6 +96,59 @@ def md_table_rows(text):
 E = html.escape
 
 
+def rule_catalog(src):
+    """Rules registered in backtests/run.py's RULES dict, read with ast (the file is never executed):
+    [{name, doc, code}] in RULES order."""
+    tree = ast.parse(src)
+    funcs = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    out = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "RULES" for t in node.targets) \
+                and isinstance(node.value, ast.Dict):
+            for k, v in zip(node.value.keys, node.value.values):
+                fn = funcs.get(getattr(v, "id", ""))
+                if isinstance(k, ast.Constant) and fn:
+                    out.append({"name": k.value, "doc": ast.get_docstring(fn) or "",
+                                "code": ast.get_source_segment(src, fn) or ""})
+    return out
+
+
+def trials_for(name, trials):
+    """(tests, gates): trials that tested rule `name` (whole-word match, so trend50 != trend50_funding),
+    and champion/challenger gate trials where it was the challenger."""
+    word = re.compile(rf"(?<![\w]){re.escape(name)}(?![\w])")
+    tests = [t for t in trials if word.search(t["idea"]) and "challenger" not in t["idea"].lower()]
+    gates = [t for t in trials if re.search(rf"challenger {re.escape(name)} vs", t["idea"])]
+    return tests, gates
+
+
+def note_t(notes, part):
+    """The t-stat the Quant wrote for `part` ('practice' or 'exam') in a trial's notes, or None."""
+    m = re.search(rf"{part}[^;]*?\bt=(-?\d+(?:\.\d+)?)", notes or "", re.I)
+    return float(m.group(1)) if m else None
+
+
+CARD_FIELD = re.compile(r"^- \*\*(.+?):\*\*\s*(.*)$")
+
+
+def parse_card(text):
+    """Fields of an idea card (templates/idea-card.md): {'Rule (ONE sentence)': ..., 'Rule name': ...}."""
+    return {m.group(1).strip(): m.group(2).strip() for m in map(CARD_FIELD.match, text.splitlines()) if m}
+
+
+def card_rule(fields, fallback):
+    """The RULES key a card belongs to: its 'Rule name' field (backticks stripped) or the file name."""
+    name = fields.get("Rule name", "").strip().strip("`").strip()
+    return name if re.fullmatch(r"[A-Za-z_]\w*", name) else fallback
+
+
+def inline_md(text):
+    """Escape, then render only `code` and *italic* (the card text is untrusted)."""
+    t = E(text)
+    t = re.sub(r"`([^`]+)`", r"<code>\1</code>", t)
+    return re.sub(r"\*([^*]+)\*", r"<i>\1</i>", t)
+
+
 def badge(s):
     color = {"OK": "#1a7f37", "UP": "#1a7f37", "PASS": "#1a7f37", "PROMOTED": "#1a7f37",
              "LATE": "#b35900", "PAPER": "#555"}.get(s, "#b42318")
@@ -159,7 +212,56 @@ def build(now):
     rb = [[E(t["trial"]), E(t["timestamp_utc"][:10]), E(t["idea"]), E(t["by"]), badge(t["verdict"])] for t in tr[-10:][::-1]]
     plays = md_table_rows(read("playbook.md"))
     out.append(f"<h2>Research loop</h2><p>{n} trials logged · pass bar t &gt; {max(3.0, luck_bar(n + 1)):.2f} for the "
-               f"next idea · playbook rules: {len(plays)}</p>" + table(["#", "Date", "Idea", "By", "Verdict"], rb))
+               f"next idea · playbook rules: {len(plays)}</p>")
+
+    # ideas and rules under test: the idea behind each rule, its latest score, and every trial that touched it
+    cards = {}
+    for path in sorted(glob.glob(os.path.join(ROOT, "ideas", "*.md"))):
+        f = parse_card(open(path, encoding="utf-8", errors="replace").read())
+        cards[card_rule(f, os.path.splitext(os.path.basename(path))[0])] = f
+    catalog = rule_catalog(read("backtests/run.py"))
+    coded = {r["name"] for r in catalog}
+
+    def idea_cell(card, doc):
+        if not card:
+            return E(doc.split("\n\n")[0].replace("\n", " ")) + '<br><span class=m>no idea card in ideas/</span>'
+        return (f"<b>{inline_md(card.get('Rule (ONE sentence)', ''))}</b><br><span class=m>{inline_md(card.get('Shape', ''))}"
+                f"</span> · <i>Why:</i> {inline_md(card.get('Who is forced to trade', 'not recorded'))}")
+
+    def card_details(card):
+        keys = ["Data that tests it", "Sources", "Skeptic verdict"]
+        return "".join(f"<p><b>{E(k)}:</b> {inline_md(card[k])}</p>" for k in keys if card and card.get(k))
+
+    rr = []
+    for r in catalog:
+        card = cards.get(r["name"])
+        tests, gates = trials_for(r["name"], tr)
+        scored = [t for t in tests if t["verdict"] != "PAPER"]  # paper runs carry no t-stats
+        last = (scored or tests or [None])[-1]
+        pt, et = (note_t(last["notes"], "practice"), note_t(last["notes"], "exam")) if last else (None, None)
+        tnum = lambda v: E(f"{v:+.2f}") if v is not None else '<span class=m>not measured</span>'
+        hist = table(["#", "Date", "Verdict", "What was tested", "Notes"],
+                     [[E(t["trial"]), E(t["timestamp_utc"][:10]), badge(t["verdict"]), E(t["idea"]),
+                       E(t["notes"]) or '<span class=m>–</span>'] for t in (tests + gates)[::-1]])
+        rr.append([f"<code>{E(r['name'])}</code>", idea_cell(card, r["doc"]),
+                   E(f"#{last['trial']}") if last else "–", tnum(pt), tnum(et),
+                   badge(last["verdict"]) if last else '<span class=m>untested</span>',
+                   f"<details><summary>{len(tests)} test{'s' * (len(tests) != 1)}, "
+                   f"{len(gates)} gate{'s' * (len(gates) != 1)}</summary>{card_details(card)}{hist}"
+                   f"<pre>{E(r['code'])}</pre></details>"])
+    for name, card in cards.items():  # ideas written down but not coded as a rule yet
+        if name not in coded:
+            rr.append([f"<code>{E(name)}</code>", idea_cell(card, ""), "–", '<span class=m>–</span>',
+                       '<span class=m>–</span>', '<span class=b style="background:#6e7781">NOT CODED</span>',
+                       f"<details><summary>card</summary>{card_details(card)}</details>"])
+    out.append("<h3>Ideas &amp; rules under test</h3><p class=m>Each idea (from <code>ideas/</code>), the rule that "
+               "tests it (<code>backtests/run.py</code>) and its latest result (<code>reports/trials.csv</code>). "
+               "Costs 0.1% per side; exam = data after 2026-11-01. Open a row for the idea's data, sources and "
+               "Skeptic verdict, every trial, and the rule's code.</p>"
+               + table(["Rule", "Idea", "Latest", "Practice t", "Exam t", "Verdict", "History & code"], rr)
+               .replace("<table>", "<table class=rules>", 1))
+
+    out.append("<h3>Latest trials</h3>" + table(["#", "Date", "Idea", "By", "Verdict"], rb))
 
     # coach
     journals = sorted(glob.glob(os.path.join(ROOT, "journal", "????-??-??.md")))
@@ -189,7 +291,7 @@ def build(now):
     css = ("body{font:14px/1.45 system-ui,sans-serif;max-width:1100px;margin:24px auto;padding:0 16px;color:#1f2328}"
            "table{border-collapse:collapse;width:100%;margin:6px 0 14px}th,td{border-bottom:1px solid #d0d7de;"
            "padding:5px 8px;text-align:left;vertical-align:top}th{background:#f6f8fa}code,pre{font-size:12px}"
-           "pre{background:#f6f8fa;padding:10px;white-space:pre-wrap}.b{color:#fff;border-radius:4px;padding:1px 6px;"
+           "pre{background:#f6f8fa;padding:10px;white-space:pre-wrap}.rules>tbody>tr>td:nth-child(2){min-width:380px}.rules>tbody>tr>td:nth-child(7){width:34%}details summary{cursor:pointer;color:#0969da;white-space:nowrap}details[open]{margin-top:4px}.b{color:#fff;border-radius:4px;padding:1px 6px;"
            "font-size:12px}.w{background:#fff4e5;border:1px solid #b35900;padding:8px 12px}.ok{background:#e6f4ea;"
            "border:1px solid #1a7f37;padding:8px 12px}.m{color:#57606a}")
     return (f"<!doctype html><html><head><meta charset=utf-8><meta http-equiv=refresh content=300>"
