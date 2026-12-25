@@ -1,6 +1,6 @@
 """scripts/apply_allowlist.py: copy back ONLY what a sandboxed agent is allowed to add to the real desk.
 
-    python scripts/apply_allowlist.py <sandbox dir> [--repo .] [--dry-run] [--role coach|scout]
+    python scripts/apply_allowlist.py <sandbox dir> [--repo .] [--dry-run] [--role coach|scout|quant|skeptic] [--name N]
 
 Allowed for --role coach (the default; everything else is rejected and reported, never copied):
   journal/YYYY-MM-DD.md   a NEW file (an existing journal is never overwritten), at most 20 KB
@@ -13,6 +13,12 @@ Allowed for --role scout (and nothing else):
                           '- **Field:** value' lines; Rule name = file name; Rule, Shape, Who is forced to trade,
                           Data that tests it and Sources filled in, Sources with at least one http(s) link;
                           Trial #, Practice, Exam and Skeptic verdict must say 'not tested' (an idea is not a result)
+
+Allowed for --role quant --name N (and nothing else; the Quant never logs trials, the manager scores):
+  backtests/agent_rules/N.py   a NEW file, at most 20 KB, imports only numpy/pandas/math, no file/exec/dunder
+                               access, and a RULES dict whose only key is 'N' (the code still runs only in the sandbox)
+Allowed for --role skeptic --name N:
+  reviews/N.md                 a NEW file, at most 20 KB, containing [ACCEPTED] or [REJECTED]
 
 The sandbox is a git repo whose first commit is the copy of the desk (scripts/local_agent.sh makes it),
 so "what the agent changed" is `git status` there. The checks compare against the REAL repo at apply
@@ -28,6 +34,10 @@ IDEA = re.compile(r"^ideas/([a-z][a-z0-9_]{1,40})\.md$")
 MAX_IDEA_BYTES, MAX_IDEAS = 8_000, 5
 CARD_LINE = re.compile(r"^- \*\*(.+?):\*\*\s*(.*)$")
 IDEA_REQUIRED = ("Rule (ONE sentence)", "Shape", "Who is forced to trade", "Data that tests it", "Sources")
+RULE_OK_IMPORTS = {"numpy", "pandas", "math"}
+RULE_BANNED = {"open", "exec", "eval", "compile", "__import__", "globals", "locals", "vars", "getattr", "setattr",
+               "delattr", "input", "breakpoint", "memoryview", "help"}
+MAX_CODE_BYTES = 20_000
 IDEA_UNTESTED = ("Trial #", "Practice", "Exam (after 2026-11-01)", "Skeptic verdict")
 
 
@@ -115,12 +125,63 @@ def check_idea(rel, sandbox, repo):
     return None
 
 
+def check_rule(rel, sandbox, repo, name):
+    import ast
+    if rel != f"backtests/agent_rules/{name}.py":
+        return f"{rel}: the quant may only add backtests/agent_rules/{name}.py"
+    if os.path.exists(os.path.join(repo, rel)):
+        return f"{rel}: already exists; rules are never overwritten (a change is a new rule name)"
+    src = read(os.path.join(sandbox, rel))
+    if len(src.encode()) > MAX_CODE_BYTES:
+        return f"{rel}: larger than {MAX_CODE_BYTES} bytes"
+    try:
+        tree = ast.parse(src)
+    except SyntaxError as e:
+        return f"{rel}: syntax error: {e}"
+    keys = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            bad = [a.name for a in node.names if a.name.split(".")[0] not in RULE_OK_IMPORTS]
+        elif isinstance(node, ast.ImportFrom):
+            bad = [node.module] if (node.module or "").split(".")[0] not in RULE_OK_IMPORTS or node.level else []
+        else:
+            bad = []
+        if bad:
+            return f"{rel}: import of {bad[0]} (allowed: numpy, pandas, math)"
+        if isinstance(node, ast.Name) and node.id in RULE_BANNED:
+            return f"{rel}: uses {node.id}"
+        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            return f"{rel}: dunder attribute {node.attr}"
+        if isinstance(node, ast.Attribute) and node.attr in ("read_csv", "to_csv", "read_parquet", "to_pickle", "read_pickle", "eval", "query", "system"):
+            return f"{rel}: file or eval access ({node.attr})"
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "RULES" for t in node.targets) \
+                and isinstance(node.value, ast.Dict):
+            keys = [k.value for k in node.value.keys if isinstance(k, ast.Constant)]
+    if keys != [name]:
+        return f"{rel}: RULES must be {{'{name}': <function>}}, found keys {keys}"
+    return None
+
+
+def check_review(rel, sandbox, repo, name):
+    if rel != f"reviews/{name}.md":
+        return f"{rel}: the skeptic may only add reviews/{name}.md"
+    if os.path.exists(os.path.join(repo, rel)):
+        return f"{rel}: already exists; reviews are never overwritten"
+    text = read(os.path.join(sandbox, rel))
+    if len(text.encode()) > MAX_CODE_BYTES:
+        return f"{rel}: larger than {MAX_CODE_BYTES} bytes"
+    if "[ACCEPTED]" not in text and "[REJECTED]" not in text:
+        return f"{rel}: no [ACCEPTED] or [REJECTED] verdict"
+    return None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("sandbox")
     ap.add_argument("--repo", default=os.path.join(os.path.dirname(__file__), ".."))
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--role", choices=("coach", "scout"), default="coach")
+    ap.add_argument("--role", choices=("coach", "scout", "quant", "skeptic"), default="coach")
+    ap.add_argument("--name", default="", help="the one rule name a quant or skeptic run may write for")
     a = ap.parse_args(argv)
     repo, sandbox = os.path.abspath(a.repo), os.path.abspath(a.sandbox)
     applied, rejected, ideas = [], [], 0
@@ -129,7 +190,18 @@ def main(argv=None):
         if os.path.isdir(src) or not os.path.exists(src):
             rejected.append(f"{rel}: deleted or not a file")
             continue
-        if a.role == "scout":
+        if a.role in ("quant", "skeptic"):
+            if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", a.name):
+                why = "--name is required for the quant and skeptic roles"
+            elif a.role == "quant":
+                why = check_rule(rel, sandbox, repo, a.name)
+            else:
+                why = check_review(rel, sandbox, repo, a.name)
+            if why is None and not a.dry_run:
+                os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
+                with open(os.path.join(repo, rel), "x", encoding="utf-8") as f:
+                    f.write(read(src))
+        elif a.role == "scout":
             why = check_idea(rel, sandbox, repo) if IDEA.match(rel) else f"{rel}: not on the scout allowlist"
             if why is None and ideas >= MAX_IDEAS:
                 why = f"{rel}: more than {MAX_IDEAS} cards in one run"

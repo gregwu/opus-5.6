@@ -1,0 +1,39 @@
+{
+  "name": "fade_band_rejection_5m",
+  "description": "Short a gapper up 15%+ when 5m %B falls back under 1 from above the upper band; cover at the lower band, 5% stop, 4-hour cap.",
+  "strategy": "mtf",
+  "settings": {
+    "entry_tf": "5m",
+    "direction": "short",
+    "buy": [
+      {
+        "tf": "5m",
+        "ind": "chg",
+        "op": "gt",
+        "value": 0.15
+      },
+      {
+        "tf": "5m",
+        "ind": "pctb",
+        "op": "cross_below",
+        "value": 1.0
+      }
+    ],
+    "sell": [
+      {
+        "tf": "5m",
+        "ind": "pctb",
+        "op": "cross_below",
+        "value": 0.0
+      }
+    ],
+    "stop_loss_pct": 0.05,
+    "take_profit_pct": 0.0,
+    "max_hold_minutes": 240
+  },
+  "origin": {
+    "kind": "manual",
+    "note": "gapper fade baseline (short)"
+  },
+  "created_at": "2026-10-28T07:35:26.659933+00:00"
+}

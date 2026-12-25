@@ -6,8 +6,8 @@
 - **Rule name:** (once coded)
 - **Shape:** trend
 - **Who is forced to trade:** *Hypothesis (the rustish author's rule of thumb):* "easy buy, ride the trend, hard sell when %B is low; easy sell, hard buy when %B is high".
-- **Data that tests it:** 1-minute bars from the TimescaleDB `bars` table, built into 30-minute, 1-hour, 2-hour and 4-hour bars; daily bars for %B.
+- **Data that tests it:** SOXL regular-hours 30-minute bars, data/SOXL_30m_rth.csv (resample to 1h, 2h and 4h; each day's last 30-minute close is its daily close for the daily %B)
 - **Sources:** rustish `strategies/double_rsi.json`, `apps/server/src/double_rsi.rs`, `experiments/double_rsi` (where the defaults were swept).
-- **Caveats:** The timeframe ladder was swept per ticker in rustish: the practice period is in-sample and only the exam is a fair test. Needs multi-timeframe support in the desk's backtester, with no-peek tests (a 4-hour signal may only use closed 4-hour bars).
+- **Caveats:** The timeframe ladder was swept per ticker in rustish: the practice period is in-sample and only the exam is a fair test. Multi-timeframe: 1h/2h/4h bars are built from the 30-minute bars and a signal may only use CLOSED bars of each timeframe (the 4-hour value is known at the close of its last 30-minute bar, never earlier); the daily %B uses closed days only (yesterday's %B during today). Ticker: SOXL (rustish swept it per ticker; SOXL is the desk's intraday symbol). Data built by scripts/build_rth_bars.py from rustish's SIP minute cache: closes match data/SOXL_1h_rth.csv, volumes are SIP minute sums (lower than that file's).
 - **Trial #:** pending
 - **Skeptic verdict:** pending

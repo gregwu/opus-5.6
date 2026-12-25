@@ -10,6 +10,8 @@
 #   ETHUSDT funding   Binance monthly archive, no key          -> data/ETHUSDT_1h_funding.csv
 #   SOXL + SOXX 1d    yfinance, no key                         -> data/SOXL_SOXX_1d.csv
 #   minute bars       your TimescaleDB, read-only; ONLY the DATABASE_URL line is taken from .env -> data/minute/
+#   S&P 500 daily     same DB, today's members (data/sp500_members.csv)  -> data/sp500_daily.csv (desk manager panel rules)
+#   SOXL 30m          rustish's SIP minute cache, read-only            -> data/SOXL_30m_rth.csv (double_rsi)
 # Cron times are UTC on this box. 22:15 UTC = after the US close and the 21:30 Coach:
 #   15 22 * * 1-5 /home/greg/git/opus-5.6/scripts/nightly_refresh.sh >> /home/greg/git/opus-5.6/logs/nightly_refresh.log 2>&1
 set -uo pipefail
@@ -63,9 +65,25 @@ minute() {
   return $bad
 }
 
+sp500() {
+  local url
+  url="$(sed -n 's/^\(export \)\{0,1\}DATABASE_URL=//p' .env 2>/dev/null | head -1 | sed "s/^[\"']//; s/[\"']\$//")"
+  [ -n "$url" ] || { echo "   no DATABASE_URL line in .env"; return 1; }
+  DATABASE_URL="$url" $PY scripts/fetch_sp500_daily.py --out "$TMP/sp500.csv" >"$TMP/sp500.log" 2>&1 \
+    || { tail -2 "$TMP/sp500.log" | grep -v -i postgres; return 1; }
+  swap "$TMP/sp500.csv" data/sp500_daily.csv
+}
+
+soxl30() {  # rustish's SIP minute cache (read only), filled by rustish itself; no keys, no network here
+  $PY scripts/build_rth_bars.py SOXL 30 --out "$TMP/soxl30.csv" >"$TMP/soxl30.log" 2>&1 || { tail -2 "$TMP/soxl30.log"; return 1; }
+  swap "$TMP/soxl30.csv" data/SOXL_30m_rth.csv
+}
+
 step "ETHUSDT 1h" eth
 step "ETHUSDT funding" funding
 step "SOXL + SOXX daily" daily
 step "minute bars (DB)" minute
+step "S&P 500 daily (DB)" sp500
+step "SOXL 30m (rustish cache)" soxl30
 echo "== done: $FAILED step(s) failed"
 exit "$FAILED"

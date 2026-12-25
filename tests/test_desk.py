@@ -410,6 +410,302 @@ class TestSweep(unittest.TestCase):
         self.assertEqual(parse(text), [("BRK.B", "2010-02-16"), ("AAPL", "1982-11-30")])
 
 
+class TestManager(unittest.TestCase):
+    def test_pick_data(self):
+        import desk_manager as M
+        self.assertEqual(M.pick_data("ETHUSDT 1h (Binance) + ETHUSDT 1h_funding"), "data/ETHUSDT_1h_funding.csv")
+        self.assertEqual(M.pick_data("ETHUSDT 1h (Binance hourly klines)"), "data/ETHUSDT_1h.csv")
+        self.assertEqual(M.pick_data("SOXL_1h_rth or SOXL_SOXX_1d"), "data/SOXL_1h_rth.csv")
+        self.assertEqual(M.pick_data("SOXL_SOXX_1d daily, or SOXL_1h_rth"), "data/SOXL_SOXX_1d.csv")
+        self.assertIsNone(M.pick_data("needs new data: options open interest"))
+        self.assertIsNone(M.pick_data("a method whether"))               # 'eth' inside words is not ETH
+
+    def test_next_action_order_and_budget(self):
+        import desk_manager as M
+        ideas = {"a": {"stage": "new"}, "b": {"stage": "practice_pass"}, "c": {"stage": "coded"}, "d": {"stage": "accepted"}}
+        self.assertEqual(M.next_action(ideas, True), ("exam", "d"))       # cheap, deterministic steps first
+        del ideas["d"]
+        self.assertEqual(M.next_action(ideas, True), ("practice", "c"))
+        del ideas["c"]
+        self.assertEqual(M.next_action(ideas, True), ("skeptic", "b"))
+        self.assertIsNone(M.next_action(ideas, False))                    # no agent budget / no model: wait
+        self.assertIsNone(M.next_action({"x": {"stage": "CANDIDATE"}}, True))
+
+    def test_blockers_name_what_to_do(self):
+        import desk_manager as M
+        ideas = {"a": {"stage": "blocked", "data_text": "options data", "card": "ideas/a.md"},
+                 "b": {"stage": "quant_failed", "tries": 2, "last": "agent exit 1", "card": "ideas/b.md"},
+                 "c": {"stage": "CANDIDATE"}, "d": {"stage": "new"}, "e": {"stage": "practice_reject"}}
+        got = dict(M.blockers(ideas, model_up=False))
+        self.assertIn("options data", got["a"])
+        self.assertIn("agent exit 1", got["b"])
+        self.assertIn("playbook", got["c"])
+        self.assertIn("vLLM", got)                                        # an idea waits for the model
+        self.assertNotIn("e", got)                                        # a rejected idea is not a blocker
+        self.assertEqual(M.blockers({}, firecrawl_up=True), [])
+
+    def test_review_verdict_uses_last_tag(self):
+        import desk_manager as M
+        self.assertEqual(M.review_verdict("[ACCEPTED] would be wrong because ... [REJECTED] peeks, line 4"), "REJECTED")
+        self.assertIsNone(M.review_verdict("looks promising"))
+
+    def test_score_rule_catches_peeking(self):
+        import score_rule as SR
+        idx = pd.date_range("2025-01-01", periods=3000, freq="h")
+        df = pd.DataFrame({"close": 100 + np.cumsum(np.random.default_rng(3).normal(0, 1, len(idx)))}, index=idx)
+        ok = SR.score(df, lambda d: (d.close > d.close.rolling(20).mean()).astype(float), "practice", 5, "2025-04-01")
+        bad = SR.score(df, lambda d: (d.close.shift(-1) > d.close).astype(float), "practice", 5, "2025-04-01")
+        self.assertFalse(ok["peeks"])
+        self.assertTrue(bad["peeks"])
+
+
+class TestQuantAllowlist(TestAllowlist):
+    GOOD = "import numpy as np\nimport pandas as pd\ndef rule_x1(d):\n    return (d.close > d.close.rolling(5).mean()).astype(float)\nRULES = {'x1': rule_x1}\n"
+
+    def _rule(self, text, name="x1"):
+        os.makedirs(os.path.join(self.sb, "backtests", "agent_rules"), exist_ok=True)
+        self._w(self.sb, f"backtests/agent_rules/{name}.py", text)
+        with contextlib.redirect_stdout(io.StringIO()):
+            return apply_allowlist([self.sb, "--repo", self.repo, "--role", "quant", "--name", "x1"])
+
+    def test_good_rule_applied(self):
+        applied, rejected = self._rule(self.GOOD)
+        self.assertEqual(applied, ["backtests/agent_rules/x1.py"])
+
+    def test_bad_rules_rejected(self):
+        for text in (self.GOOD.replace("import numpy as np", "import os"),
+                     self.GOOD + "x = open('.env').read()\n",
+                     self.GOOD + "y = pd.read_csv('.env')\n",
+                     self.GOOD + "z = (1).__class__\n",
+                     self.GOOD.replace("RULES = {'x1': rule_x1}", "RULES = {'other': rule_x1}")):
+            shutil.rmtree(os.path.join(self.sb, "backtests"), ignore_errors=True)
+            applied, rejected = self._rule(text)
+            self.assertEqual(applied, [], text[-40:])
+
+    def test_other_names_and_files_rejected(self):
+        applied, rejected = self._rule(self.GOOD, name="y2")
+        self.assertEqual(applied, [])
+
+
+class TestRustishImport(unittest.TestCase):
+    def test_only_translatable_daily_ideas_become_cards(self):
+        import json as _j
+        import import_rustish as R
+        with tempfile.TemporaryDirectory() as d:
+            for sub in ("buy", "lab", "scanner"):
+                os.makedirs(os.path.join(d, sub))
+            def w(rel, obj):
+                with open(os.path.join(d, rel), "w") as f:
+                    _j.dump(obj, f)
+            w("buy/ok.json", {"name": "ok", "timeframe": "1d", "created_at": "2026-08-01T00:00:00Z",
+                              "rule": {"op": "and", "children": [{"op": "compare", "indicator": "rsi_14", "cmp": "lt", "value": 30}]}})
+            w("buy/late.json", {"name": "late", "timeframe": "1d", "created_at": "2026-11-20T00:00:00Z",
+                                "rule": {"op": "compare", "indicator": "d_pctb", "cmp": "gt", "value": 0.5}})
+            w("buy/model.json", {"name": "model", "timeframe": "1d", "rule": {"op": "compare", "indicator": "net", "cmp": "lt", "value": -0.6}})
+            w("buy/fast.json", {"name": "fast", "timeframe": "5m", "rule": {"op": "compare", "indicator": "rsi_14", "cmp": "lt", "value": 30}})
+            w("lab/gap.json", {"name": "gap", "description": "Short a 20%+ gapper on its first 5m bar", "settings": {}})
+            ok, skipped = R.candidates(d)
+            names = [c["name"] for c in ok]
+            self.assertEqual(names, ["rustish_ok", "rustish_late"])          # exam-clean first
+            self.assertFalse(ok[1]["clean"])
+            self.assertIn("Exam-clean:** no", R.card_text(ok[1]))
+            self.assertIn("rsi_14 < 30", ok[0]["rule"])
+            self.assertEqual(len(skipped), 3)
+            with tempfile.TemporaryDirectory() as ideas:
+                self.assertEqual(R.write_next(ideas, d), "rustish_ok")
+                self.assertEqual(R.write_next(ideas, d), "rustish_late")
+                self.assertIsNone(R.write_next(ideas, d))
+
+    def test_panel_scoring_catches_peeking(self):
+        import score_rule as SR
+        rng = np.random.default_rng(5)
+        dates = pd.bdate_range("2020-01-01", periods=700)
+        rows = [{"date": dt_, "ticker": tk, "open": v, "high": v, "low": v, "close": v, "volume": 1e6}
+                for tk in ("A", "B", "C") for dt_, v in zip(dates, 50 * np.exp(np.cumsum(rng.normal(0, 0.02, len(dates)))))]
+        df = pd.DataFrame(rows)
+        fair = SR.score_panel(df, lambda p: (p["close"] > p["close"].rolling(20).mean()).astype(float), "practice", 5, "2022-06-01", {})
+        peek = SR.score_panel(df, lambda p: (p["close"].shift(-1) > p["close"]).astype(float), "practice", 5, "2022-06-01", {})
+        self.assertFalse(fair["peeks"])
+        self.assertTrue(peek["peeks"])
+        self.assertIn("t_excess", fair)
+
+
+class TestEngineIdeas(unittest.TestCase):
+    """Intraday ideas from rustish strategies/lab, run by rustish's simulator (desk_export), scored by the desk."""
+
+    def test_lab_specs_become_engine_cards_with_a_frozen_copy(self):
+        import json as _j
+        import import_rustish as R
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "lab"))
+            def w(rel, obj):
+                with open(os.path.join(d, rel), "w") as f:
+                    _j.dump(obj, f)
+            w("lab/fade.json", {"name": "fade-imp", "strategy": "mtf", "created_at": "2026-10-01T00:00:00Z",
+                                "description": "Short a stock still up 20%+ on its first red 5m bar", "settings": {}})
+            w("lab/piv.json", {"name": "piv", "strategy": "rules", "created_at": "2026-10-01T00:00:00Z",
+                               "description": "pivot model on 5m", "origin": {"note": "pivot_search-soxl-v1"}, "settings": {}})
+            ok, _ = R.candidates(d)
+            by = {c["name"]: c for c in ok}
+            self.assertEqual(by["lab_fade_imp"]["universe"], "gappers")
+            self.assertTrue(by["lab_fade_imp"]["clean"])
+            self.assertEqual(by["lab_piv"]["universe"], "SOXL")
+            self.assertFalse(by["lab_piv"]["clean"])                       # trained model: not checked, not clean
+            self.assertIn("trained rustish model", R.card_text(by["lab_piv"]))
+            with tempfile.TemporaryDirectory() as repo:
+                ideas = os.path.join(repo, "ideas")
+                os.makedirs(ideas)
+                self.assertEqual(R.write_next(ideas, d), "lab_fade_imp")
+                spec = os.path.join(repo, "backtests", "engine_specs", "lab_fade_imp.json")
+                self.assertEqual(_j.load(open(spec))["name"], "fade-imp")
+                card = open(os.path.join(ideas, "lab_fade_imp.md")).read()
+                self.assertIn("rustish engine: backtests/engine_specs/lab_fade_imp.json, universe gappers", card)
+
+    def test_manager_parses_engine_cards_and_windows(self):
+        import desk_manager as M
+        text = "rustish engine: backtests/engine_specs/lab_x.json, universe gappers"
+        self.assertEqual(M.pick_data(text), M.ENGINE)
+        self.assertEqual(M.engine_spec(text), ("backtests/engine_specs/lab_x.json", "gappers"))
+        self.assertIsNone(M.engine_spec("rustish engine: ../../etc/passwd, universe x"))
+        self.assertEqual(M.engine_window("practice", "2026-12-25"), ("2024-04-01", "2026-10-31"))
+        self.assertEqual(M.engine_window("exam", "2026-12-25"), ("2026-11-01", "2026-12-24"))
+
+    def test_engine_runs_read_only_with_no_keys(self):
+        import desk_manager as M
+        with tempfile.TemporaryDirectory() as d:
+            binary = os.path.join(d, "wt", "trading-platform", "target", "release", "desk_export")
+            os.makedirs(os.path.dirname(binary))
+            open(binary, "w").close()
+            cmd = M.engine_cmd("/s.json", "liquid", "2024-04-01", "2026-10-31", os.path.join(d, "out", "t.csv"),
+                               "/tmp/envfile", binary=binary, cache="/nope/cache", strategies=d, image="img")
+        self.assertEqual(cmd[:3], ["docker", "run", "--rm"])
+        self.assertIn("--read-only", cmd)
+        self.assertIn("--cap-drop=ALL", cmd)
+        mounts = [cmd[k + 1] for k, a in enumerate(cmd) if a == "-v"]
+        writable = [m for m in mounts if not m.endswith(":ro")]
+        self.assertEqual(writable, [os.path.join(d, "out") + ":/out"])         # the only writable path
+        self.assertFalse(any(".env" in m for m in mounts))                        # no .env, ever
+        self.assertIn(f"{d}:{os.path.join(d, 'wt', 'trading-platform', 'strategies')}:ro", mounts)
+        envs = [cmd[k + 1] for k, a in enumerate(cmd) if a == "-e"]
+        self.assertEqual(sorted(e.split("=")[0] for e in envs), ["BAR_CACHE_DIR", "BAR_CACHE_OFFLINE"])
+        self.assertEqual(cmd[cmd.index("--env-file") + 1], "/tmp/envfile")       # DATABASE_URL only, from a file
+        self.assertFalse(any("postgres" in a for a in cmd))                       # never on the command line
+
+    def test_edited_blocked_card_is_readded(self):
+        import desk_manager as M
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "ideas"))
+            os.makedirs(os.path.join(d, "backtests"))
+            card = os.path.join(d, "ideas", "x_idea.md")
+            def write(data):
+                with open(card, "w") as f:
+                    f.write(f"# Idea card\n\n- **Rule (ONE sentence):** r\n- **Data that tests it:** {data}\n")
+            write("the TimescaleDB bars table")
+            st = {"ideas": {}, "events": []}
+            old = M.ROOT
+            M.ROOT = d
+            try:
+                M.sync_cards(st)
+                self.assertEqual(st["ideas"]["x_idea"]["stage"], "blocked")
+                M.sync_cards(st)
+                self.assertEqual(st["ideas"]["x_idea"]["stage"], "blocked")       # unchanged card: stays blocked
+                write("SOXL regular-hours 30-minute bars, data/SOXL_30m_rth.csv")
+                M.sync_cards(st)
+                self.assertEqual(st["ideas"]["x_idea"]["stage"], "new")
+                self.assertEqual(st["ideas"]["x_idea"]["data"], "data/SOXL_30m_rth.csv")
+            finally:
+                M.ROOT = old
+
+    def test_frozen_spec_is_not_imported_twice_and_live_settings_are_unclean(self):
+        import json as _j
+        import import_rustish as R
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as repo:
+            os.makedirs(os.path.join(d, "lab"))
+            for n, settings in (("ha_a", {"params": {"x": 1}}), ("ha_live", None)):
+                with open(os.path.join(d, "lab", n + ".json"), "w") as f:
+                    _j.dump({"name": n, "strategy": "ha_reversal", "created_at": "2026-10-01T00:00:00Z",
+                             "description": "HA reversal", "settings": settings}, f)
+            ok, _ = R.candidates(d)
+            by = {c["name"]: c for c in ok}
+            self.assertTrue(by["lab_ha_a"]["clean"])
+            self.assertFalse(by["lab_ha_live"]["clean"])
+            self.assertIn("live trader's current settings", R.card_text(by["lab_ha_live"]))
+            os.makedirs(os.path.join(repo, "ideas"))
+            os.makedirs(os.path.join(repo, "backtests", "engine_specs"))
+            import shutil
+            shutil.copyfile(os.path.join(d, "lab", "ha_a.json"), os.path.join(repo, "backtests", "engine_specs", "ha_reversal.json"))
+            self.assertEqual(R.write_next(os.path.join(repo, "ideas"), d), "lab_ha_live")   # ha_a is already on the desk
+            self.assertIsNone(R.write_next(os.path.join(repo, "ideas"), d))
+
+    def test_rth_bars_are_anchored_and_labelled_by_start(self):
+        import build_rth_bars as B
+        idx = pd.date_range("2025-06-10 13:00", "2025-06-10 20:30", freq="min", tz="UTC", inclusive="left")  # 09:00-16:30 ET
+        m = pd.DataFrame({"open": 1.0, "high": 2.0, "low": 0.5, "close": np.arange(len(idx), dtype=float), "volume": 1.0}, index=idx)
+        b = B.rth_bars(m, 30)
+        self.assertEqual(len(b), 13)                                           # 09:30 .. 15:30 ET only
+        self.assertEqual(str(b.index[0]), "2025-06-10 13:30:00")               # 09:30 ET = 13:30 UTC in summer
+        self.assertEqual(b["volume"].iloc[0], 30)
+        self.assertEqual(b["close"].iloc[0], 59)                               # last minute of 09:30-09:59 (13:59 UTC)
+        self.assertEqual(b["close"].iloc[-1], 6 * 60 + 59)                     # 15:59 ET, nothing after the close
+
+
+    def test_status_page_shows_engine_specs_and_rows(self):
+        import json as _j
+        import status_page as SP
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "backtests", "engine_specs"))
+            with open(os.path.join(d, "backtests", "engine_specs", "lab_x.json"), "w") as f:
+                _j.dump({"name": "x", "strategy": "mtf", "description": "fade it"}, f)
+            open(os.path.join(d, "backtests", "engine_specs", "bad.json"), "w").write("{")
+            cat = SP.engine_catalog(d)
+        self.assertEqual([c["name"] for c in cat], ["lab_x"])                      # unreadable spec skipped
+        self.assertIn("rustish mtf spec: fade it", cat[0]["doc"])
+        rows = SP.engine_rows({
+            "a": {"data": "engine", "universe": "SOXL", "stage": "practice_reject",
+                  "practice": {"trades": 5, "t": -1.0, "t_daily": -0.5, "mean_net": -0.001, "missing_months": 2}},
+            "b": {"data": "engine", "universe": "gappers", "stage": "practice_pass",
+                  "practice": {"trades": 200, "t": 3.5, "t_daily": 2.5, "mean_net": 0.004, "missing_months": 0}},
+            "c": {"data": "data/SOXL_30m_rth.csv", "stage": "new"}})
+        self.assertEqual([r[0] for r in rows], ["b", "a"])                            # most advanced first, engine only
+        self.assertIn("200 trades, t +3.50, daily t +2.50", rows[0][3])
+        self.assertEqual(rows[0][4], "not measured")
+
+    def test_trade_scoring(self):
+        import score_trades as S
+        def trades(n, gross, short=False, early=False, days=None):
+            ts = pd.date_range("2025-01-02 15:00", periods=n, freq="D", tz="UTC") if days is None else days
+            entry = 100.0
+            exitp = entry / (1 + gross) if short else entry * (1 + gross)
+            return pd.DataFrame({"symbol": "X", "signal_ts": ts, "entry_ts": ts - pd.Timedelta(minutes=1 if early else -1),
+                                 "entry_price": entry, "exit_price": exitp, "exit_reason": "tp", "short": short, "session": "rth"})
+        clean = {"causality": {"matching": 10, "batch_only": 0, "live_only": 0}}
+        g = np.where(np.arange(200) % 2, 0.012, 0.0)                         # +0.6% gross per trade on average
+        t = trades(200, 0)
+        t["exit_price"] = 100 * (1 + g)
+        r = S.verdict(t, 5, clean)
+        self.assertAlmostEqual(r["mean_net"], 0.006 - 0.002, places=9)       # 0.1% per side charged
+        self.assertTrue(r["pass"])
+        self.assertFalse(S.verdict(t, 5, {"causality": {"batch_only": 1, "live_only": 0}})["pass"])
+        self.assertFalse(S.verdict(t, 5, {})["pass"])                         # no causality report: no pass
+        self.assertFalse(S.verdict(t.iloc[:99], 5, clean)["pass"])            # under 100 trades
+        s = trades(10, 0.0)
+        s["short"], s["exit_price"] = True, 95.0
+        self.assertAlmostEqual(S.net_returns(s).iloc[0], 0.05 - 0.002)        # short: 1 - exit/entry, minus costs
+        s["exit_price"] = 100 / 3                                               # a 67% collapse is +67%, not +200%
+        self.assertAlmostEqual(S.net_returns(s).iloc[0], 2 / 3 - 0.002)
+        s["exit_price"] = 0.0
+        self.assertAlmostEqual(S.net_returns(s).iloc[0], 1 - 0.002)            # never more than +100%
+        e = t.copy()
+        e["entry_ts"] = e["signal_ts"] - pd.Timedelta(minutes=1)
+        self.assertEqual(S.verdict(e, 5, clean)["entry_before_signal"], 200)
+        self.assertFalse(S.verdict(e, 5, clean)["pass"])
+        same_day = t.copy()                                                    # 200 trades on 4 days: weak evidence
+        same_day["entry_ts"] = same_day["signal_ts"] = pd.Timestamp("2025-01-02 15:00", tz="UTC") + pd.to_timedelta(np.arange(200) % 4, unit="D")
+        r2 = S.verdict(same_day, 5, clean)
+        self.assertEqual(r2["days"], 4)
+        self.assertFalse(r2["pass"])
+
+
 class TestStatusPage(unittest.TestCase):
     U = dt.timezone.utc
     SOXL = SP.SCHEDULES["SOXL paper step"]["slots"]

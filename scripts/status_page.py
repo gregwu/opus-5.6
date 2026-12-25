@@ -26,6 +26,7 @@ SCHEDULES = {
 GRACE = dt.timedelta(minutes=10)
 # The local model servers the agents use. (Loyal on :8080 was dropped 2026-12-25 after losing to Qwen.)
 SERVERS = [("vLLM (Qwen) :8000", "http://127.0.0.1:8000/v1/models")]
+DESK_EXPORT = os.environ.get("DESK_EXPORT", "/home/greg/git/rustish-desk-export/trading-platform/target/release/desk_export")
 RUN_HEADER = re.compile(r"^== (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})Z")
 
 
@@ -122,6 +123,44 @@ def rule_catalog(src):
     return out
 
 
+def engine_catalog(root):
+    """Frozen rustish lab specs (backtests/engine_specs/*.json) as rules: [{name, doc, code}]. They are 'coded':
+    rustish's simulator runs them as-is (desk_export), no Python rule exists for them."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(root, "backtests", "engine_specs", "*.json"))):
+        try:
+            with open(path, encoding="utf-8") as f:
+                spec = json.load(f)
+        except (OSError, ValueError):
+            continue
+        out.append({"name": os.path.splitext(os.path.basename(path))[0],
+                    "doc": f"rustish {spec.get('strategy', '?')} spec: {spec.get('description') or 'no description'}",
+                    "code": json.dumps(spec, indent=1)})
+    return out
+
+
+def engine_rows(ideas):
+    """Intraday (engine) ideas from the manager's state as table cells, most advanced first. Pure (tested)."""
+    order = ["CANDIDATE", "accepted", "practice_pass", "coded", "exam_reject", "skeptic_rejected", "practice_reject",
+             "exam_unclean", "score_failed", "skeptic_failed", "changed_after_review", "exam_done", "blocked"]
+    rank = lambda st: order.index(st) if st in order else len(order)
+    out = []
+    for name, i in sorted(((n, i) for n, i in ideas.items() if i.get("data") == "engine"),
+                          key=lambda x: (rank(x[1]["stage"]), x[0])):
+        cell = []
+        for part in ("practice", "exam"):
+            r = i.get(part) or {}
+            if "trades" in r:
+                cell.append(f"{r['trades']} trades, t {r['t']:+.2f}, daily t {r.get('t_daily', float('nan')):+.2f}, "
+                            f"{r.get('mean_net', 0) * 100:+.3f}%/trade net, {r.get('missing_months', '?')} months missing")
+            elif r.get("error"):
+                cell.append("error: " + str(r["error"])[:80])
+            else:
+                cell.append("not measured")
+        out.append([name, i.get("universe", "?"), i["stage"], cell[0], cell[1]])
+    return out
+
+
 def trials_for(name, trials):
     """(tests, gates): trials that tested rule `name` (whole-word match, so trend50 != trend50_funding),
     and champion/challenger gate trials where it was the challenger."""
@@ -170,7 +209,8 @@ def rule_link(name, has_card):
 
 def badge(s):
     color = {"OK": "#1a7f37", "UP": "#1a7f37", "PASS": "#1a7f37", "PROMOTED": "#1a7f37",
-             "LATE": "#b35900", "PAPER": "#555", "WAITING": "#6e7781", "CANDIDATE": "#1a7f37"}.get(s, "#b42318")
+             "LATE": "#b35900", "PAPER": "#555", "WAITING": "#6e7781", "CANDIDATE": "#1a7f37",
+             "practice_pass": "#9a6700", "accepted": "#1f6feb"}.get(s, "#b42318")
     return f'<span class="b" style="background:{color}">{E(s)}</span>'
 
 
@@ -201,6 +241,27 @@ def build(now):
     for name, url in SERVERS:
         state, info = probe(url)
         hrows.append([E(name), badge(state), "", "", f"<code>{E(info)}</code>"])
+    if os.path.exists(DESK_EXPORT):
+        built = dt.datetime.fromtimestamp(os.path.getmtime(DESK_EXPORT), UTC)
+        hrows.append(["rustish engine (desk_export)", badge("OK"), fmt(built), "", "<code>binary built (that time)</code>"])
+    else:
+        hrows.append(["rustish engine (desk_export)", badge("MISSING"), "", "", f"<code>{E(DESK_EXPORT)}</code>"])
+    beat = read("logs/manager_heartbeat").strip()
+    if beat:  # the desk manager writes this every pass (10 min); 30 min of silence means it is down or stuck
+        last = dt.datetime.fromisoformat(beat)
+        state = "OK" if now - last < dt.timedelta(minutes=30) else "DOWN"
+        if state != "OK":
+            warnings.append(f"Desk manager: no heartbeat since {fmt(last)}")
+        paused = " · PAUSED" if os.path.exists(os.path.join(ROOT, "logs", "MANAGER_PAUSE")) else ""
+        st_m = json.loads(read("reports/manager_state.json") or "{}")
+        stages = {}
+        for i in st_m.get("ideas", {}).values():
+            stages[i["stage"]] = stages.get(i["stage"], 0) + 1
+        info = ", ".join(f"{k} {v}" for k, v in sorted(stages.items())) or "no ideas"
+        for blk in st_m.get("blockers", []):
+            warnings.append(f"Blocker ({blk['what']}): {blk['fix']}")
+        hrows.append(["Desk manager (agent of agents)", badge(state), fmt(last), "every 10 min",
+                      f"<code>{E(info + paused)}</code>"])
     out.append("<h2>Health</h2>" + table(["Part", "Status", "Last run", "Expected by", "Last outcome"], hrows))
 
     # paper account
@@ -239,8 +300,10 @@ def build(now):
     for path in sorted(glob.glob(os.path.join(ROOT, "ideas", "*.md"))):
         f = parse_card(open(path, encoding="utf-8", errors="replace").read())
         cards[card_rule(f, os.path.splitext(os.path.basename(path))[0])] = f
-    catalog = [r for path in sorted(glob.glob(os.path.join(ROOT, "backtests", "*.py")))
+    catalog = [r for path in sorted(glob.glob(os.path.join(ROOT, "backtests", "*.py"))
+                                    + glob.glob(os.path.join(ROOT, "backtests", "agent_rules", "*.py")))
                for r in rule_catalog(open(path, encoding="utf-8").read())]  # every module's RULES dict
+    catalog += engine_catalog(ROOT)
     coded = {r["name"] for r in catalog}
 
     def idea_cell(card, doc):
@@ -284,6 +347,21 @@ def build(now):
                .replace("<table>", "<table class=rules>", 1))
 
     out.append("<h3>Latest trials</h3>" + table(["#", "Date", "Idea", "By", "Verdict"], rb))
+
+    # intraday engine: rustish lab specs run by rustish's own simulator, scored by the desk
+    ideas_m = json.loads(read("reports/manager_state.json") or "{}").get("ideas", {})
+    er = engine_rows(ideas_m)
+    specs = len(glob.glob(os.path.join(ROOT, "backtests", "engine_specs", "*.json")))
+    out.append("<h3 id=engine>Intraday engine (rustish lab specs)</h3><p class=m>"
+               f"{specs} specs frozen in <code>backtests/engine_specs/</code>, {len(er)} in the manager's pipeline. "
+               "Each runs as-is in rustish's simulator (<code>desk_export</code>, read-only Docker, no broker keys): "
+               "IEX signals, SIP fills, practice 2024-04-01..2026-10-31, one exam run from 2026-11-01. The desk charges "
+               "0.1% per side and needs t above the luck bar, daily t above 2, 100+ trades and a clean causality check. "
+               "'Months missing' counts symbol-months not in rustish's minute cache, skipped (only rustish can fill "
+               "it); IEX for Nov–Dec 2026 is only partly there, so exam runs may be thin.</p>"
+               + table(["Idea", "Universe", "Stage", "Practice", "Exam"],
+                       [[rule_link(n, n in cards), E(u), badge(st) if st in ("CANDIDATE", "practice_pass", "accepted")
+                         else E(st), E(p), E(x)] for n, u, st, p, x in er]))
 
     # coach
     journals = sorted(glob.glob(os.path.join(ROOT, "journal", "????-??-??.md")))

@@ -2,7 +2,7 @@
 
 Data: `data/demo_ETHUSDT_1h.csv` (simulated demo data if the name starts with demo_)
 Exam from: 2026-11-01 · trials logged before this run: 0
-Bandit: this week, work on: costs
+Bandit: this week, work on: exits
 
 ## Rules on the exam
 

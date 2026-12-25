@@ -2,3 +2,4 @@ pandas>=2.0
 numpy>=1.24
 scipy>=1.10
 yfinance>=0.2
+pyarrow>=17  # scripts/build_rth_bars.py reads rustish's Parquet minute cache

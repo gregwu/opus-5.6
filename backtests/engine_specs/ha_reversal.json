@@ -1,0 +1,53 @@
+{
+  "name": "ha_15m",
+  "description": "HA reversal on 15m signals, live settings otherwise.",
+  "strategy": "ha_reversal",
+  "settings": {
+    "params": {
+      "bb_high": 0.6,
+      "bb_low": 0.22,
+      "buy_from": null,
+      "buy_to": null,
+      "macd_near": 1.25,
+      "sell_from": null,
+      "sell_to": null,
+      "stop_loss_pct": 0.2,
+      "window_bars": 3
+    },
+    "timeframes": {
+      "buy": {
+        "confirm1": "1h",
+        "confirm1_color": "green",
+        "confirm1_on": false,
+        "confirm2": "2h",
+        "confirm2_color": "green",
+        "confirm2_on": false,
+        "signal": "15m",
+        "trend_bbw_max": 0.5,
+        "trend_ema_len": 50,
+        "trend_ema_tf": "15m",
+        "trend_mode": "ema",
+        "trend_on": true
+      },
+      "sell": {
+        "confirm1": "1h",
+        "confirm1_color": "red",
+        "confirm1_on": false,
+        "confirm2": "2h",
+        "confirm2_color": "red",
+        "confirm2_on": false,
+        "signal": "15m",
+        "trend_bbw_max": 0.7,
+        "trend_ema_len": 50,
+        "trend_ema_tf": "15m",
+        "trend_mode": "ema",
+        "trend_on": true
+      }
+    }
+  },
+  "origin": {
+    "kind": "manual",
+    "note": "pivot_search-soxl-v1"
+  },
+  "created_at": "2026-10-28T05:57:51.529920Z"
+}
