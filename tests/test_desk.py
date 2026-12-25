@@ -619,6 +619,39 @@ class TestEngineIdeas(unittest.TestCase):
         self.assertEqual(M.next_action(ideas, False, engine_ok=False), ("practice", "b_daily"))
         self.assertIsNone(M.next_action({"a_engine": ideas["a_engine"]}, False, engine_ok=False))
 
+    def test_hand_coded_rule_unblocks_a_failed_quant(self):
+        import desk_manager as M
+        st = {"ideas": {"a": {"stage": "quant_failed"}, "b": {"stage": "quant_failed"}}, "events": []}
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "backtests", "agent_rules"))
+            open(os.path.join(d, "backtests", "agent_rules", "a.py"), "w").write("RULES = {}")
+            old, M.ROOT = M.ROOT, d
+            try:
+                M.hand_coded(st)
+            finally:
+                M.ROOT = old
+        self.assertEqual((st["ideas"]["a"]["stage"], st["ideas"]["b"]["stage"]), ("coded", "quant_failed"))
+
+    def test_double_rsi_buckets_and_no_peeking(self):
+        import importlib.util as u
+        s = u.spec_from_file_location("r", os.path.join(os.path.dirname(__file__), "..", "backtests", "agent_rules", "double_rsi.py"))
+        m = u.module_from_spec(s); s.loader.exec_module(m)
+        # bar starts (ET minutes) that end each bucket, regular hours 09:30-16:00 on rustish's edges
+        bars = list(range(570, 960, 30))
+        ends = lambda tf: [b + 30 for b in bars if b in m.CLOSE_STARTS[tf]]
+        self.assertEqual(ends(60), [630, 690, 750, 810, 870, 930, 960])
+        self.assertEqual(ends(120), [600, 720, 840, 960])
+        self.assertEqual(ends(240), [810, 960])
+        self.assertEqual([m._level(v) for v in (-0.1, 0.0, 0.3, 1.0, 1.01)], [0, 1, 2, 3, 4])
+        days = pd.bdate_range("2025-01-02", periods=160)
+        idx = pd.DatetimeIndex([dd + pd.Timedelta(hours=14, minutes=30 + 30 * k) for dd in days for k in range(13)])  # winter: 09:30 ET = 14:30 UTC
+        rng = np.random.default_rng(3)
+        d = pd.DataFrame({"close": 50 * np.exp(np.cumsum(rng.normal(0, 0.01, len(idx))))}, index=idx)
+        full = m.rule_double_rsi(d)
+        self.assertGreater(int((full.diff() == 1).sum()), 0)
+        for cut in (900, 1311, 1777):            # mid-day cuts too: no bucket may close early
+            self.assertTrue(m.rule_double_rsi(d.iloc[:cut]).equals(full.iloc[:cut]))
+
     def test_desk_sim_config_is_regular_hours(self):
         import json as _j
         import desk_manager as M

@@ -616,6 +616,15 @@ def report(st):
         f.write("\n".join(rows) + "\n")
 
 
+def hand_coded(st):
+    """A quant_failed idea whose rule file now exists was coded by hand (the blocker's own fix): score it."""
+    for name, i in st["ideas"].items():
+        if i["stage"] == "quant_failed" and os.path.exists(os.path.join(ROOT, "backtests", "agent_rules", f"{name}.py")):
+            i["stage"] = "coded"
+            event(st, name, f"backtests/agent_rules/{name}.py appeared after the Quant agent failed: coded by hand, "
+                            "practice runs next (the Skeptic still reviews it)")
+
+
 def tick(st):
     today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
     if st.get("day") != today:
@@ -637,6 +646,7 @@ def tick(st):
         elif got:
             event(st, got, "queue empty: imported from rustish (daily idea, one per day)")
     sync_cards(st)
+    hand_coded(st)
     rescore_engine(st)
     requeue_engine(st)
     while not _stop and not os.path.exists(PAUSE):
