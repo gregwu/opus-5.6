@@ -3,7 +3,7 @@
 # If the refresh fails, the loop does not run (set -e): no decisions on stale data.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-exec 9>reports/.soxl_paper.lock   # one writer of the SOXL paper account at a time (cron step or a replay)
+exec 9>reports/.soxl_paper.lock   # one writer of the SOXL paper account at a time (scheduled step or a replay)
 flock -w 600 9 || { echo "SOXL paper account busy for 10 min: skipping this run"; exit 0; }
 echo "== $(date -u +%FT%TZ)"
 .venv/bin/python scripts/fetch_yf.py --symbol SOXL --out data/SOXL_1h_rth.csv

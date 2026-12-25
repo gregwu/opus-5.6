@@ -4,7 +4,7 @@
     python -m http.server 8765 --bind 127.0.0.1 -d reports    # optional: view at http://127.0.0.1:8765/status.html
 
 Reads only local files and two localhost health endpoints. Every piece of text that came from a file or an
-agent is HTML-escaped (journal entries and lessons are model output). Cron regenerates it every 10 minutes.
+agent is HTML-escaped (journal entries and lessons are model output). The desk manager regenerates it every 10 minutes (desk_schedule.py) and its Running now section every minute.
 """
 import argparse, ast, csv, urllib.parse, datetime as dt, glob, html, json, os, re, sys, urllib.request
 
@@ -12,17 +12,16 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 UTC = dt.timezone.utc
 
-# Cron schedules in UTC (this box's vixie-cron ignores CRON_TZ). Weekdays only. (minute, hours)
-# "days": weekday numbers (Mon=0), default Mon-Fri. "since": when the cron line went in (UTC); a slot before it
-# was never due, so a job that has not run yet shows WAITING instead of NEVER RAN.
+# The desk's timed jobs, in UTC, from scripts/desk_schedule.py (the desk manager runs them; no cron).
+# "since": when the job's schedule went in (UTC); a slot before it was never due, so a job that has not run yet
+# shows WAITING instead of NEVER RAN.
+import desk_schedule  # noqa: E402  (same folder)
 WEEKDAYS = range(5)
-SCHEDULES = {
-    "SOXL paper step": {"log": "logs/soxl_paper.log", "slots": [(35, range(14, 21)), (5, (20, 21))]},
-    "Nightly Coach": {"log": "logs/nightly_coach.log", "slots": [(30, (21,))], "since": "2026-12-25T19:20"},
-    "Nightly data refresh": {"log": "logs/nightly_refresh.log", "slots": [(15, (22,))], "since": "2026-12-25T21:30"},
-    "Weekly re-score": {"log": "logs/weekly_rescore.log", "slots": [(0, (13,))], "days": (5,), "since": "2026-12-25T21:30"},
-    "Weekly Scout": {"log": "logs/scout_weekly.log", "slots": [(0, (14,))], "days": (6,), "since": "2026-12-25T21:30"},
-}
+SINCE = {"nightly_coach": "2026-12-25T19:20", "nightly_refresh": "2026-12-25T21:30",
+         "weekly_rescore": "2026-12-25T21:30", "scout_weekly": "2026-12-25T21:30"}
+SCHEDULES = {j["name"]: {"log": j["log"], "slots": j["slots"], "days": j["days"],
+                         **({"since": SINCE[k]} if k in SINCE else {})}
+             for k, j in desk_schedule.JOBS.items() if k != "status_page"}
 GRACE = dt.timedelta(minutes=10)
 # The local model servers the agents use. (Loyal on :8080 was dropped 2026-12-25 after losing to Qwen.)
 SERVERS = [("vLLM (Qwen) :8000", "http://127.0.0.1:8000/v1/models")]
@@ -42,7 +41,7 @@ def last_expected(now, slots, days=WEEKDAYS):
 
 
 def log_runs(text):
-    """Split a cron log into runs: [(start datetime UTC, [lines])], oldest first."""
+    """Split a job log into runs: [(start datetime UTC, [lines])], oldest first."""
     runs = []
     for line in text.splitlines():
         m = RUN_HEADER.match(line)

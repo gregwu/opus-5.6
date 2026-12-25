@@ -10,7 +10,7 @@ Each week the exam period (after 2026-11-01) is a week longer, so each rule is s
 It never edits playbook.md: promotion is the Skeptic's review and then yours.
 Rules with no dataset assigned below are listed as 'unassigned' and not scored (not a trial).
 --dry-run prints the report and logs nothing.
-Cron (UTC on this box), Saturday 13:00:
+Run by the desk manager (scripts/desk_schedule.py), Saturday 13:00 UTC:
   0 13 * * 6 cd /home/greg/git/opus-5.6 && .venv/bin/python scripts/weekly_rescore.py >> logs/weekly_rescore.log 2>&1
 """
 import argparse, ast, datetime, glob, os, sys

@@ -10,7 +10,7 @@
 # 2. copies back ONLY new idea cards, ideas/<name>.md (scripts/apply_allowlist.py --role scout: at most 5,
 #    template fields only, a source link required, results must say 'not tested'). Nothing else comes back.
 # A card is an idea, not a result: the Quant codes and backtests it, and the Skeptic reviews it, later.
-# No Claude API: the model is local vLLM. Cron times are UTC on this box. Sunday 14:00 UTC:
+# No Claude API: the model is local vLLM. Run by the desk manager (scripts/desk_schedule.py), times in UTC. Sunday 14:00 UTC:
 #   0 14 * * 0 PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin /home/greg/git/opus-5.6/scripts/scout_weekly.sh >> /home/greg/git/opus-5.6/logs/scout_weekly.log 2>&1
 set -euo pipefail
 cd "$(dirname "$0")/.."

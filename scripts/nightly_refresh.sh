@@ -12,7 +12,7 @@
 #   minute bars       your TimescaleDB, read-only; DATABASE_URL from ~/.config/opus-desk/desk.env (else .env) -> data/minute/
 #   S&P 500 daily     same DB, today's members (data/sp500_members.csv)  -> data/sp500_daily.csv (desk manager panel rules)
 #   SOXL 30m          rustish's SIP minute cache, read-only            -> data/SOXL_30m_rth.csv (double_rsi)
-# Cron times are UTC on this box. 22:15 UTC = after the US close and the 21:30 Coach:
+# Run by the desk manager (scripts/desk_schedule.py), times in UTC. 22:15 UTC = after the US close and the 21:30 Coach:
 #   15 22 * * 1-5 /home/greg/git/opus-5.6/scripts/nightly_refresh.sh >> /home/greg/git/opus-5.6/logs/nightly_refresh.log 2>&1
 set -uo pipefail
 cd "$(dirname "$0")/.."

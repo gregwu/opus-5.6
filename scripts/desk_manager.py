@@ -24,6 +24,8 @@ BLOCKERS: anything only a person can fix (a card with no data, an agent that fai
 down, a CANDIDATE waiting for your decision...) is listed with what to do at the top of reports/manager.md,
 in reports/manager_state.json["blockers"], and as a warning on the status page.
 State: reports/manager_state.json. Report: reports/manager.md. Heartbeat: logs/manager_heartbeat.
+Timed jobs (paper step, Coach, refresh, re-score, Scout, status page): scripts/desk_schedule.py, run from a thread here
+(no cron), each as its own systemd user unit desk-job-<key>.
 
 ENGINE ideas (intraday, imported from rustish strategies/lab): no Quant step. The frozen spec in
 backtests/engine_specs/<name>.json is run by rustish's own simulator (desk_export, built on the rustish desk-export
@@ -664,7 +666,7 @@ def tick(st):
         save_state(st)
         report(st)
         if act[0] in ("quant", "skeptic"):
-            break  # one agent run per pass: give the GPU and the cron jobs room
+            break  # one agent run per pass: give the GPU and the scheduled jobs room
     save_state(st)
     report(st)
 
@@ -699,8 +701,19 @@ def main(argv=None):
             except Exception:
                 pass
             threading.Event().wait(60)
+    def schedule():   # the desk's timed jobs (no cron): each starts as its own systemd unit, see desk_schedule.py
+        import threading
+        import desk_schedule
+        while True:
+            try:
+                desk_schedule.run_due(log)
+            except Exception as e:
+                log(f"schedule: {type(e).__name__}: {e}")
+            now = time.time()
+            threading.Event().wait(60 - now % 60 + 2)   # just after each minute starts
     import threading
     threading.Thread(target=beat, daemon=True).start()
+    threading.Thread(target=schedule, daemon=True).start()
     while not _stop:
         try:
             tick(st)

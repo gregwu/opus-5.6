@@ -155,5 +155,5 @@ the self-hosted Firecrawl at `FIRECRAWL_URL` (default `http://127.0.0.1:3002`). 
   `web_extract` refuses loopback, LAN and link-local URLs (tested 2026-12-25: 127.0.0.1:3000 and 192.168.1.1 were both blocked).
 - Remaining gap: Firecrawl itself follows redirects and runs page JavaScript in its own browser container, which can
   reach the LAN. Closing that takes a firewall rule on Firecrawl's Docker network (needs sudo).
-- `scripts/scout_weekly.sh` (cron Sunday 14:00 UTC) writes at most 3 cards. `scripts/apply_allowlist.py --role scout` copies back
+- `scripts/scout_weekly.sh` (the desk manager runs it Sunday 14:00 UTC) writes at most 3 cards. `scripts/apply_allowlist.py --role scout` copies back
   only NEW `ideas/<name>.md` cards that follow the template, cite a link and say "not tested" for every result field.

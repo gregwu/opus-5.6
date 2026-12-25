@@ -619,6 +619,28 @@ class TestEngineIdeas(unittest.TestCase):
         self.assertEqual(M.next_action(ideas, False, engine_ok=False), ("practice", "b_daily"))
         self.assertIsNone(M.next_action({"a_engine": ideas["a_engine"]}, False, engine_ok=False))
 
+    def test_desk_schedule_replaces_cron(self):
+        import datetime as _dt
+        import desk_schedule as S
+        U = _dt.timezone.utc
+        fri = lambda h, m: _dt.datetime(2026, 12, 25, h, m, 5, tzinfo=U)   # a Friday
+        self.assertEqual(S.due(fri(14, 34), fri(14, 35)), ["soxl_paper"])
+        self.assertEqual(S.due(fri(20, 4), fri(20, 5)), ["soxl_paper"])
+        self.assertEqual(S.due(fri(22, 9), fri(22, 10)), ["status_page"])
+        self.assertEqual(S.due(fri(21, 30), fri(21, 31)), [])                       # a slot runs once
+        # down 21:25-22:20: each missed job runs once on the way back, status page too
+        self.assertEqual(sorted(S.due(fri(21, 25), fri(22, 20))), ["nightly_coach", "nightly_refresh", "status_page"])
+        self.assertEqual(S.due(fri(1, 0), fri(23, 0), catch_up=_dt.timedelta(minutes=30)), ["status_page"])  # too old
+        sat = _dt.datetime(2026, 12, 26, 13, 0, 5, tzinfo=U)
+        self.assertIn("weekly_rescore", S.due(sat - _dt.timedelta(minutes=1), sat))
+        self.assertNotIn("soxl_paper", S.due(sat.replace(hour=14, minute=34), sat.replace(hour=14, minute=35)))
+        cmd = S.launch_cmd("nightly_refresh", S.JOBS["nightly_refresh"])
+        self.assertIn("--unit=desk-job-nightly_refresh", cmd)
+        self.assertEqual(cmd[-1], "scripts/nightly_refresh.sh >> logs/nightly_refresh.log 2>&1")
+        import status_page as SP
+        self.assertEqual(SP.SCHEDULES["SOXL paper step"]["slots"], S.JOBS["soxl_paper"]["slots"])
+        self.assertNotIn("Status page", SP.SCHEDULES)
+
     def test_hand_coded_rule_unblocks_a_failed_quant(self):
         import desk_manager as M
         st = {"ideas": {"a": {"stage": "quant_failed"}, "b": {"stage": "quant_failed"}}, "events": []}

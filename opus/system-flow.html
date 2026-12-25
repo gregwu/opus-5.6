@@ -81,7 +81,7 @@ const NODES = [
     "<b>Your TimescaleDB</b>Minute bars (top 20 tickers, for fast_drop) and split-adjusted daily bars for 15,056 tickers back to 1970 (the S&amp;P 500 sweep reads these directly, read-only). It has no delisted companies, so history is seen through survivors. Only the <code>DATABASE_URL</code> line of <code>.env</code> is ever used; agents never see it."),
   N("fetch", "a", 480, 50, 170, 44, "Fetchers", "scripts/fetch_*.py",
     "<b>Fetch scripts</b>Plain Python with no AI. They write tidy CSVs into <code>data/</code>, check for gaps, and drop any bar that has not closed yet."),
-  N("refresh", "a", 480, 102, 170, 44, "Nightly refresh", "cron 22:15 UTC weekdays",
+  N("refresh", "a", 480, 102, 170, 44, "Nightly refresh", "manager 22:15 UTC weekdays",
     "<b>scripts/nightly_refresh.sh</b>Runs all the fetchers every weekday night: ETH 1h, ETH funding, SOXL/SOXX daily, the DB minute and S&amp;P 500 daily bars, and SOXL 30-minute bars from rustish's minute cache. Each file is replaced only if the new one has at least as many rows, so a failed download never shrinks history. Log: <code>logs/nightly_refresh.log</code>."),
   N("csv", "a", 710, 70, 180, 54, "data/*.csv", "ETH · SOXL · minute",
     "<b>Price files</b><code>ETHUSDT_1h.csv</code>, <code>ETHUSDT_1h_funding.csv</code>, <code>SOXL_1h_rth.csv</code>, <code>SOXL_SOXX_1d.csv</code>, <code>SOXL_30m_rth.csv</code> (built from rustish's minute cache, for double_rsi), <code>data/minute/</code>. Research and the paper loop read from here. Agents get a copy cut to rows before the exam date, or no data at all (the Scout)."),
@@ -141,8 +141,8 @@ const NODES = [
     "<b>Playbook</b>Holds 0 rules. <code>scripts/paper_rule.py</code> reads its <code>Champion:</code> line: the paper loop and the Coach trade the champion once one exists, and the demo <code>trend50</code> until then."),
 
   // 4 · Paper trading
-  N("cron1", "c", 130, 615, 150, 52, "cron (UTC)", "hourly, weekdays",
-    "<b>Hourly schedule</b><code>35 14-20 * * 1-5</code> and <code>5 20,21 * * 1-5</code>, in UTC (this cron ignores CRON_TZ): about 5 minutes after each regular-session bar closes."),
+  N("cron1", "c", 130, 615, 150, 52, "manager schedule", "hourly, weekdays (UTC)",
+    "<b>Hourly schedule</b><code>35 14-20 * * 1-5</code> and <code>5 20,21 * * 1-5</code>, in UTC, run by the desk manager (scripts/desk_schedule.py, no cron) as unit desk-job-soxl_paper: about 5 minutes after each regular-session bar closes."),
   N("hourly", "c", 310, 615, 150, 52, "soxl_hourly.sh", "lock → fetch → step",
     "<b>Hourly job</b>Takes a lock, refreshes SOXL bars with yfinance, asks <code>paper_rule.py</code> which rule to trade, then runs one paper step. Log: <code>logs/soxl_paper.log</code>."),
   N("live", "c", 490, 615, 150, 52, "live/run.py", "signal · --once catch-up",
@@ -155,7 +155,7 @@ const NODES = [
     "<b>Paper account files</b><code>reports/paper_state_SOXL.json</code> and <code>reports/paper_trades_SOXL.csv</code>. Both are git-ignored."),
 
   // 5 · Nightly Coach
-  N("cron2", "d", 130, 770, 140, 46, "cron 21:30 UTC", "weekdays",
+  N("cron2", "d", 130, 770, 140, 46, "manager 21:30 UTC", "weekdays",
     "<b>Nightly schedule</b><code>30 21 * * 1-5</code>, after the US close. Log: <code>logs/nightly_coach.log</code>."),
   N("nightly", "d", 290, 770, 140, 46, "nightly_coach.sh", "skip if no trades",
     "<b>Nightly Coach job</b>No closed trade that day: it stops without calling the model. Otherwise it builds the autopsy and hands it to the local Coach, telling it whether the trades came from the champion or the demo rule."),
@@ -173,10 +173,10 @@ const NODES = [
     "<b>The local model</b><code>nvidia/Qwen3.6-35B-A3B-NVFP4</code> in the <code>qwen-vllm</code> container, localhost only. Used by every local agent; no Claude API anywhere in the loop."),
 
   // 6 · Visibility
-  N("cron3", "e", 130, 905, 150, 48, "cron every 10 min", "regenerates page",
+  N("cron3", "e", 130, 905, 150, 48, "manager every 10 min", "regenerates page; Running now every minute",
     "<b>Page refresh</b>Rebuilds the status page every 10 minutes."),
   N("statuspy", "e", 310, 905, 150, 48, "status_page.py", "health · rules · blockers",
-    "<b>Status page generator</b>Reads the paper account, trials, journal, cron logs, agent runs, the manager's heartbeat and blockers, and probes the model server. New jobs show WAITING until their first slot; a missed slot shows LATE."),
+    "<b>Status page generator</b>Reads the paper account, trials, journal, job logs, agent runs, the manager's heartbeat and blockers, and probes the model server. New jobs show WAITING until their first slot; a missed slot shows LATE."),
   N("html", "e", 490, 905, 170, 48, "status.html", "read-only, auto-refresh",
     "<b>Status page</b>Static HTML with no buttons, so it can't trigger agents or trades. Blockers and late jobs appear in its <i>Needs attention</i> block."),
   N("desk", "e", 700, 905, 190, 48, "rustish /desk", "status · flow · new idea",

@@ -7,7 +7,7 @@
 # 2. runs the Coach role in a sandbox via scripts/local_agent.sh (local vLLM model, no network, no .env)
 # 3. copies back ONLY a new journal/<date>.md and lines appended to lessons.md / reports/trials.csv
 #    (scripts/apply_allowlist.py); everything else the agent changed stays in the sandbox, reported
-# Cron times are UTC on this box (vixie-cron ignores CRON_TZ). 21:30 UTC = 16:30 EST / 17:30 EDT, after the last paper step.
+# Run by the desk manager (scripts/desk_schedule.py), times in UTC. 21:30 UTC = 16:30 EST / 17:30 EDT, after the last paper step.
 # PATH must include hermes (~/.local/bin):
 #   30 21 * * 1-5 PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin /home/greg/git/opus-5.6/scripts/nightly_coach.sh >> /home/greg/git/opus-5.6/logs/nightly_coach.log 2>&1
 set -euo pipefail

@@ -4,6 +4,8 @@
 #   status:   systemctl --user status desk-manager · tail -f logs/desk_manager.log · cat reports/manager.md
 #   pause:    touch logs/MANAGER_PAUSE   (resume: rm logs/MANAGER_PAUSE)   stop: systemctl --user stop desk-manager
 # Linger is on for this user, so it keeps running after logout and starts at boot.
+# It also runs the desk's timed jobs (scripts/desk_schedule.py) as units desk-job-<key>: no cron lines for this repo.
+#   jobs:     python scripts/desk_schedule.py · systemctl --user list-units "desk-job-*"
 [Unit]
 Description=Desk manager: moves idea cards through Quant, scoring, Skeptic and the one exam run (local agents)
 After=network-online.target docker.service
