@@ -357,6 +357,59 @@ class TestSchedules(unittest.TestCase):
         self.assertTrue(set(WR.JOBS) <= set(WR.coded_rules()))
 
 
+class TestSweep(unittest.TestCase):
+    def _panel(self, days=400, n=4, seed=1):
+        from backtests import sweep as SW
+        rng = np.random.default_rng(seed)
+        idx = pd.bdate_range("2019-01-01", periods=days)
+        rows = []
+        for k in range(n):
+            c = 50 * np.exp(np.cumsum(rng.normal(0.0003, 0.02, days)))
+            for d, v in zip(idx, c):
+                rows.append({"ticker": f"T{k}", "date": d, "open": v, "high": v, "low": v, "close": v, "volume": 1e6})
+        return SW, pd.DataFrame(rows), idx
+
+    def test_exam_lock_refuses_later_data(self):
+        from backtests import sweep as SW
+        with self.assertRaises(SystemExit):
+            SW.load_db(["AAPL"], "2000-01-01", exam="2026-12-01", url="postgres://unused")
+
+    def test_rules_do_not_peek(self):
+        SW, df, idx = self._panel()
+        p = SW.panel(df, {})
+        cut = idx[300]
+        df2 = df.copy()
+        df2.loc[df2.date > cut, ["open", "high", "low", "close"]] *= 3.0     # change only the future
+        q = SW.panel(df2, {})
+        for fam, (fn, args) in SW.FAMILIES.items():
+            a, b = fn(p, args[0]).loc[:cut], fn(q, args[0]).loc[:cut]
+            pd.testing.assert_frame_equal(a, b, obj=fam)
+
+    def test_admission_date_and_costs(self):
+        SW, df, idx = self._panel(n=1)
+        p = SW.panel(df, {"T0": str(idx[10].date())})
+        self.assertFalse(p["admitted"]["T0"].iloc[:10].any())
+        self.assertTrue(p["admitted"]["T0"].iloc[10:].all())
+        pnl, entries = SW.portfolio(p, pd.DataFrame(1.0, index=p["close"].index, columns=["T0"]))
+        ret = p["close"]["T0"].pct_change()
+        self.assertAlmostEqual(pnl.iloc[10], 0.0)                           # decided on close of day 10: nothing yet
+        self.assertAlmostEqual(pnl.iloc[11], ret.iloc[11] - SW.FEE)        # earns 10->11, entry cost on the same row
+        self.assertAlmostEqual(pnl.iloc[12], ret.iloc[12])                   # then the stock's return, no new cost
+        self.assertEqual(int(entries.sum()), 1)
+
+    def test_shuffle_keeps_each_stocks_returns(self):
+        SW, df, idx = self._panel()
+        p = SW.panel(df, {})
+        q = SW.shuffled(p, 0)
+        r0, r1 = p["close"].pct_change().iloc[1:], q["close"].pct_change().iloc[1:]
+        np.testing.assert_allclose(np.sort(r0.values, axis=0), np.sort(r1.values, axis=0), rtol=1e-9)
+
+    def test_wiki_list_parse(self):
+        from fetch_sp500_list import parse
+        text = "{| class=wikitable\n|-\n|| {{NyseSymbol|BRK.B}}\n|| [[Berkshire]]\n|| 2010-02-16\n|-\n|| {{NasdaqSymbol|AAPL}}\n|| x\n|| 1982-11-30\n|}"
+        self.assertEqual(parse(text), [("BRK.B", "2010-02-16"), ("AAPL", "1982-11-30")])
+
+
 class TestStatusPage(unittest.TestCase):
     U = dt.timezone.utc
     SOXL = SP.SCHEDULES["SOXL paper step"]["slots"]
