@@ -37,7 +37,7 @@ def tstat(pnl):
 
 def verdict(pnl, pos, label, trials):
     t = tstat(pnl)
-    trades = int((pos.diff().abs() > 0).sum())
+    trades = pos.attrs.get("changes", int((pos.diff().abs() > 0).sum()))
     bar = max(3.0, luck_bar(trials))
     ok = t > bar and trades >= 100
     print(f"{label}: trades={trades} t={t:.2f} bar={bar:.2f} -> {'PASS' if ok else 'REJECT'}")
@@ -70,17 +70,44 @@ def rule_trend50_funding(d, pct=0.98, window=720, cool=12):
     return (base * (1 - recent)).astype(int)
 
 
-RULES = {"trend50": rule_trend50, "snapback": rule_snapback, "trend50_funding": rule_trend50_funding}
+def rule_soxx200(d):
+    """Hold SOXL (the 'close' column) while SOXX closed above its 200-day simple average.
+    Needs a 'soxx' column (daily SOXX close). Decided at close t; backtest() holds it from bar t+1."""
+    if "soxx" not in d:
+        raise KeyError("rule soxx200 needs a 'soxx' column (daily SOXX close), e.g. data/SOXL_SOXX_1d.csv")
+    return (d["soxx"] > d["soxx"].rolling(200).mean()).astype(int)
+
+
+RULES = {"trend50": rule_trend50, "snapback": rule_snapback, "trend50_funding": rule_trend50_funding,
+         "soxx200": rule_soxx200}
+
+
+def split_backtest(df, fn, exam):
+    """Run the rule over the FULL history, then cut the results at the exam date.
+
+    The signal at bar t only uses bars <= t (every rule is causal, and backtest() shifts it a bar),
+    so computing it on the full history does not peek. What it fixes: computing it on the exam rows
+    alone threw away the warm-up, so any rule with a lookback longer than the exam sat in cash.
+    A position decided on the last practice bar is held into the exam and its cost lands there,
+    as it would live. Returns {"practice": (pnl, pos), "exam": (pnl, pos)}.
+    """
+    exam = pd.Timestamp(exam)
+    pnl, pos = backtest(df, fn(df))
+    pre, post = df.index < exam, df.index >= exam
+    changes = pos.diff().abs().fillna(pos.abs())  # a change is counted on the bar where it happens
+    out = {}
+    for name, m in (("practice", pre), ("exam", post)):
+        p = pos[m].copy()
+        p.attrs["changes"] = int((changes[m] > 0).sum())
+        out[name] = (pnl[m], p)
+    return out
 
 
 def run(csv, trials, exam, rule="trend50"):
     df = pd.read_csv(csv, index_col=0, parse_dates=True)
-    exam = pd.Timestamp(exam)
-    fn = RULES[rule]
-    out = {}
-    for label, part in [("PRACTICE (before cutoff)", df[df.index < exam]), ("EXAM (after cutoff)", df[df.index >= exam])]:
-        out[label] = verdict(*backtest(part, fn(part)), label, trials)
-    return out
+    parts = split_backtest(df, RULES[rule], exam)
+    return {label: verdict(*parts[k], label, trials)
+            for k, label in (("practice", "PRACTICE (before cutoff)"), ("exam", "EXAM (after cutoff)"))}
 
 
 if __name__ == "__main__":
@@ -92,6 +119,6 @@ if __name__ == "__main__":
     df = pd.read_csv(args[0], index_col=0, parse_dates=True)
     trials = int(args[1])  # every idea tested so far, failures included
     exam = pd.Timestamp(args[2])  # first day AFTER the model's knowledge cutoff
-    rule_fn = RULES[rule]
-    for label, part in [("PRACTICE (before cutoff)", df[df.index < exam]), ("EXAM (after cutoff)", df[df.index >= exam])]:
-        verdict(*backtest(part, rule_fn(part)), label, trials)
+    parts = split_backtest(df, RULES[rule], exam)
+    for k, label in (("practice", "PRACTICE (before cutoff)"), ("exam", "EXAM (after cutoff)")):
+        verdict(*parts[k], label, trials)

@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# scripts/local_agent.sh: run ONE desk role on a LOCAL model (vLLM) with Hermes Agent, in a sandbox.
+#
+#   scripts/local_agent.sh quant "Backtest rule X on data/SOXL_SOXX_1d.csv and log the trial"
+#   scripts/local_agent.sh coach "Autopsy reports/paper_trades_SOXL.csv for 2026-12-23"
+#   scripts/local_agent.sh path/to/prompt.md "task"
+#
+# What it does, every run:
+#   1. checks the vLLM server and reads its model name and context length
+#   2. builds the offline sandbox image if missing (scripts/sandbox.Dockerfile)
+#   3. writes a Hermes profile in $HERMES_HOME (local model only, no MCP servers, docker tools, no network)
+#   4. copies the repo to a fresh folder WITHOUT .env*, .git, .venv, logs or paper state (trade logs stay); git-commits it as a baseline
+#   5. runs the role there; Hermes loads AGENTS.md from that folder
+#   6. prints what the agent changed. NOTHING is copied back: review the diff, then copy by hand (never risk/).
+#
+# Settings (env vars): VLLM_URL (http://127.0.0.1:8000/v1), VLLM_MODEL (first served model),
+# HERMES_HOME (~/.hermes-desk), DESK_SANDBOX_IMAGE (desk-sandbox:py312), MAX_TURNS (40), MAX_TOKENS (16000),
+# LOCAL_AGENT_SANDBOX_FILE (write the sandbox path there, e.g. for scripts/apply_allowlist.py),
+# MODEL_CTX (context size, for OpenAI-compatible servers other than vLLM that don't report max_model_len).
+# Setup and background: opus/local-llm.md. Paper / research only.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+VLLM_URL=${VLLM_URL:-http://127.0.0.1:8000/v1}
+VLLM_MODEL=${VLLM_MODEL:-}
+HERMES_HOME=${HERMES_HOME:-$HOME/.hermes-desk}
+IMAGE=${DESK_SANDBOX_IMAGE:-desk-sandbox:py312}
+MAX_TURNS=${MAX_TURNS:-40}
+MAX_TOKENS=${MAX_TOKENS:-16000}
+MARK="# managed by scripts/local_agent.sh"
+
+die() { echo "local_agent: $*" >&2; exit 1; }
+[ $# -eq 2 ] || die 'usage: scripts/local_agent.sh <quant|coach|skeptic|scout|prompt.md> "<task>"'
+ROLE=$1; TASK=$2
+for c in hermes docker curl rsync git python3; do command -v "$c" >/dev/null || die "missing command: $c"; done
+
+# --- role prompt -------------------------------------------------------------
+if [ -f "$ROOT/.claude/agents/$ROLE.md" ]; then ROLE_FILE="$ROOT/.claude/agents/$ROLE.md"
+elif [ -f "$ROLE" ]; then ROLE_FILE=$ROLE
+else die "no role '$ROLE' (expected .claude/agents/$ROLE.md or a prompt file)"; fi
+ROLE_BODY=$(awk 'NR==1 && /^---$/ {fm=1; next} fm && /^---$/ {fm=0; next} !fm' "$ROLE_FILE")
+case $ROLE in
+  skeptic) echo "WARNING: a local model is a weaker Skeptic. Keep the final verdict on Claude (opus/local-llm.md)." >&2 ;;
+  scout)   echo "WARNING: the sandbox has no network, so the Scout cannot search the web here." >&2 ;;
+esac
+
+# --- vLLM --------------------------------------------------------------------
+MODELS=$(curl -sf -m 5 "$VLLM_URL/models") || die "vLLM not answering at $VLLM_URL (see opus/local-llm.md)"
+read -r SERVED CTX < <(python3 -c '
+import json,sys
+want=sys.argv[1]; data=json.loads(sys.argv[2])["data"]
+m=next((x for x in data if x["id"]==want), None) if want else data[0]
+if m is None: sys.exit("model %s not served; served: %s" % (want, [x["id"] for x in data]))
+print(m["id"], m.get("max_model_len") or 32768)' "$VLLM_MODEL" "$MODELS") || die "could not read model list"
+CTX=${MODEL_CTX:-$CTX}   # servers that don't report max_model_len (llama.cpp): set MODEL_CTX to the server's context size
+[ "$MAX_TOKENS" -lt "$CTX" ] || die "MAX_TOKENS=$MAX_TOKENS must be below the context length $CTX"
+
+# --- sandbox image -----------------------------------------------------------
+docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -q -t "$IMAGE" -f "$ROOT/scripts/sandbox.Dockerfile" "$ROOT/scripts" >/dev/null
+
+# --- Hermes profile ----------------------------------------------------------
+mkdir -p "$HERMES_HOME"
+exec 9>"$HERMES_HOME/.lock"   # one run at a time per profile: each run rewrites the profile's config
+flock -w 3600 9 || die "another local_agent run still holds $HERMES_HOME/.lock after an hour"
+CFG="$HERMES_HOME/config.yaml"
+if [ -f "$CFG" ] && ! head -1 "$CFG" | grep -qF "$MARK"; then
+  echo "note: $CFG was not written by this script; using it unchanged" >&2
+else
+  cat > "$CFG" <<EOF
+$MARK  (rewritten on every run: edit the script or the env vars instead)
+model:
+  provider: custom
+  model: $SERVED
+  base_url: $VLLM_URL
+  api_key: "none"
+  context_length: $CTX
+  max_tokens: $MAX_TOKENS          # Hermes otherwise asks for the whole window and every request overflows
+agent:
+  max_turns: $MAX_TURNS
+terminal:
+  backend: docker
+  docker_image: $IMAGE
+  docker_mount_cwd_to_workspace: true   # the agent sees only the sandbox copy, at /workspace
+  docker_run_as_host_user: true
+  docker_network: false                  # --network=none: no egress from agent commands
+  docker_persist_across_processes: false
+  timeout: 180
+EOF
+fi
+
+# --- sandbox copy ------------------------------------------------------------
+SANDBOX=$(mktemp -d "${TMPDIR:-/tmp}/desk-sandbox.XXXXXX")
+rsync -a --exclude='.env*' --exclude='.git/' --exclude='.venv/' --exclude='logs/' --exclude='secrets/' \
+  --exclude='reports/paper_state*' --exclude='__pycache__/' --exclude='target/' "$ROOT/" "$SANDBOX/"
+[ -z "$(find "$SANDBOX" -name '.env*' -print -quit)" ] || die "an .env file reached the sandbox; aborting"
+git -C "$SANDBOX" init -q
+git -C "$SANDBOX" add -A
+git -C "$SANDBOX" -c user.name=sandbox -c user.email=sandbox@localhost commit -qm baseline
+
+PROMPT="You are the $ROLE on this paper-trading research desk. The desk rules are AGENTS.md and CLAUDE.md in /workspace: follow them.
+Your tools run in a sandbox at /workspace with Python, pandas, numpy and scipy and NO network.
+Never invent a number: report only what you measured, and say 'not measured' otherwise. Never edit risk/.
+
+ROLE INSTRUCTIONS:
+$ROLE_BODY
+
+TASK:
+$TASK"
+
+# --- run ---------------------------------------------------------------------
+LOG="$SANDBOX.log"
+BEFORE=$(docker ps -q --filter "ancestor=$IMAGE" | sort)
+echo "role: $ROLE | model: $SERVED (ctx $CTX) | sandbox: $SANDBOX" >&2
+[ -n "${LOCAL_AGENT_SANDBOX_FILE:-}" ] && echo "$SANDBOX" > "$LOCAL_AGENT_SANDBOX_FILE"   # for callers that post-process
+START=$(date +%s)
+set +e
+(cd "$SANDBOX" && HERMES_HOME="$HERMES_HOME" hermes chat -Q -t terminal,file --max-turns "$MAX_TURNS" -q "$PROMPT") 2>&1 | tee "$LOG"
+STATUS=${PIPESTATUS[0]}
+set -e
+for c in $(comm -13 <(echo "$BEFORE") <(docker ps -q --filter "ancestor=$IMAGE" | sort)); do
+  docker rm -f "$c" >/dev/null   # containers this run left behind
+done
+
+# --- report ------------------------------------------------------------------
+echo
+echo "== local_agent: exit $STATUS after $(( $(date +%s) - START ))s | transcript: $LOG"
+CHANGES=$(git -C "$SANDBOX" status --short)
+if [ -z "$CHANGES" ]; then
+  echo "== no files changed in the sandbox"
+else
+  echo "== files the agent changed (sandbox only, nothing copied back):"
+  echo "$CHANGES"
+  if echo "$CHANGES" | grep -qE ' (risk/|\.claude/settings|CLAUDE\.md|AGENTS\.md)'; then
+    echo "!! it touched a locked file (risk/, settings, CLAUDE.md or AGENTS.md): do NOT copy those back"
+  fi
+  echo "== review:  git -C $SANDBOX diff    (new files: git -C $SANDBOX status)"
+fi
+exit "$STATUS"

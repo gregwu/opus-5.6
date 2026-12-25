@@ -10,7 +10,7 @@ import argparse, math, os, sys
 import pandas as pd
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from backtests.run import RULES, backtest, luck_bar, tstat  # noqa: E402
+from backtests.run import RULES, backtest, luck_bar, split_backtest, tstat  # noqa: E402
 
 
 def max_drawdown(pnl):
@@ -42,9 +42,8 @@ if __name__ == "__main__":
     ap.add_argument("--exam", default="2026-11-01")
     a = ap.parse_args()
     df = pd.read_csv(a.csv, index_col=0, parse_dates=True)
-    ex = df[df.index >= pd.Timestamp(a.exam)]
-    champ, _ = backtest(ex, RULES[a.champion](ex))
-    chall, pos = backtest(ex, RULES[a.challenger](ex))
+    champ, _ = split_backtest(df, RULES[a.champion], a.exam)["exam"]  # full-history signal, exam rows scored
+    chall, pos = split_backtest(df, RULES[a.challenger], a.exam)["exam"]
     g = gate(champ, chall, a.trials)
     names = ["1 t-stat clears luck bar", "2 beats champion (t > 2)", "3 drawdown <= 1.2x champion"]
     for n, ok in zip(names, g["checks"]):

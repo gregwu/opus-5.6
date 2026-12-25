@@ -1,18 +1,22 @@
 """Desk tests: run with  python -m unittest discover -s tests -v"""
-import os, sys, tempfile, unittest
+import contextlib, io, os, sys, tempfile, unittest
 import numpy as np
 import pandas as pd
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, ROOT)
 
-from backtests.run import backtest, luck_bar, rule_trend50, rule_trend50_funding, tstat  # noqa: E402
+from backtests.run import RULES, backtest, luck_bar, rule_soxx200, rule_trend50, rule_trend50_funding, split_backtest, tstat  # noqa: E402
 from backtests import trials as T  # noqa: E402
 from coach.promote import gate, max_drawdown  # noqa: E402
 from coach.next_focus import AREAS, pick, update  # noqa: E402
 from risk.gate import brake, pre_trade, kill_switches  # noqa: E402
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from fetch_funding import to_hourly  # noqa: E402
+from live.run import already_done, load_state, pending_bars, step  # noqa: E402
+from fetch_yf import closed_only, to_desk_format  # noqa: E402
+from apply_allowlist import main as apply_allowlist  # noqa: E402
+import shutil, subprocess  # noqa: E402
 
 
 def series(n=500, seed=0):
@@ -66,6 +70,36 @@ class TestBacktest(unittest.TestCase):
         df2.iloc[1500:, df2.columns.get_loc("funding")] = 0.01  # future change
         alt = rule_trend50_funding(df2)
         pd.testing.assert_series_equal(base.iloc[:1501], alt.iloc[:1501])
+
+    def test_soxx200_uses_past_only(self):
+        df = series(800)
+        df["soxx"] = series(800, seed=1)["close"].values
+        base = rule_soxx200(df)
+        t = 500
+        df2 = df.copy()
+        df2.iloc[t + 1:, df2.columns.get_loc("soxx")] *= 3.0  # change the future only
+        alt = rule_soxx200(df2)
+        pd.testing.assert_series_equal(base.iloc[:t + 1], alt.iloc[:t + 1])
+        self.assertFalse(base.iloc[t + 1:].equals(alt.iloc[t + 1:]))  # the change is visible later
+        self.assertTrue((base.iloc[:199] == 0).all())  # no average before 200 bars -> cash
+        with self.assertRaises(KeyError):
+            rule_soxx200(df[["close"]])
+
+    def test_exam_keeps_warmup_and_practice_cannot_see_exam(self):
+        df = series(n=700, seed=3)
+        df["soxx"] = df["close"]
+        exam = df.index[650]  # a 50-bar exam, shorter than the 200-bar lookback
+        parts = split_backtest(df, RULES["soxx200"], exam)
+        full_pnl, full_pos = backtest(df, RULES["soxx200"](df))
+        ex_pnl, ex_pos = parts["exam"]
+        self.assertEqual(len(ex_pnl), 50)
+        self.assertTrue((ex_pos.values == full_pos.iloc[650:].values).all())  # same as the full-history run
+        self.assertGreater(ex_pos.abs().sum(), 0)  # the old per-slice signal sat in cash here
+        changed = df.copy()
+        changed.loc[changed.index >= exam, ["close", "soxx"]] *= 3.0  # rewrite the whole exam period
+        pre_a, _ = parts["practice"]
+        pre_b, _ = split_backtest(changed, RULES["soxx200"], exam)["practice"]
+        pd.testing.assert_series_equal(pre_a, pre_b)  # practice results never depend on exam data
 
 
 class TestPromotion(unittest.TestCase):
@@ -133,6 +167,119 @@ class TestFunding(unittest.TestCase):
         self.assertEqual(r.index[-1], pd.Timestamp("2026-01-01 23:00"))  # stops when the last interval ends
         self.assertEqual(r[pd.Timestamp("2026-01-01 15:00")], 0.0001)   # old rate until the next settlement
         self.assertEqual(r[pd.Timestamp("2026-01-01 16:00")], 0.0005)
+
+
+class TestPaperLoop(unittest.TestCase):
+    def test_symbol_label_and_separate_state(self):
+        n = 120
+        idx = pd.date_range("2026-01-01", periods=n, freq="h")
+        up = pd.DataFrame({"close": np.r_[np.linspace(100, 120, 100), np.linspace(120, 90, 20)]}, index=idx)
+        with tempfile.TemporaryDirectory() as d:
+            st = load_state(os.path.join(d, "none.json"))  # missing file -> fresh $10k paper account
+            self.assertEqual(st["cash"], 10000.0)
+        notes, closed = [], []
+        for i in range(60, n):
+            st, ev, _ = step(st, up.iloc[: i + 1], idx[i], "trend50", "SOXL")
+            notes += [e["note"] for e in ev if "note" in e]
+            closed += [e for e in ev if "closed_at" in e]
+        self.assertTrue(any("SOXL" in x for x in notes))
+        self.assertTrue(closed and all(e["symbol"] == "SOXL" for e in closed))
+        self.assertTrue(already_done(st, idx[-1]))  # last processed bar is not processed again
+        self.assertFalse(already_done(st, idx[-1] + pd.Timedelta(hours=1)))
+
+    def test_once_catches_up_on_missed_bars(self):
+        idx = pd.date_range("2026-12-23 14:30", periods=7, freq="h")
+        self.assertEqual(pending_bars(idx, {"last_heartbeat": None}), [6])              # fresh account: newest bar only
+        self.assertEqual(pending_bars(idx, {"last_heartbeat": str(idx[1])}), [2, 3, 4, 5, 6])  # late run: every missed bar
+        self.assertEqual(pending_bars(idx, {"last_heartbeat": str(idx[6])}), [])        # nothing new
+
+
+class TestYahooBars(unittest.TestCase):
+    def test_partial_bars_dropped_and_utc_naive(self):
+        idx = pd.DatetimeIndex(["2026-12-22 14:30", "2026-12-22 15:30", "2026-12-23 09:30"]).tz_localize("America/New_York")
+        raw = pd.DataFrame({"Open": 1.0, "High": 1.0, "Low": 1.0, "Close": [1.0, 2.0, 3.0], "Volume": 1}, index=idx)
+        now = pd.Timestamp("2026-12-23 10:15", tz="America/New_York")
+        df = to_desk_format(closed_only(raw, now))
+        self.assertEqual(list(df["close"]), [1.0, 2.0])  # the 9:30 bar ends at 10:30: still forming
+        self.assertEqual(df.index[1], pd.Timestamp("2026-12-22 20:30"))  # 15:30 ET -> 20:30 UTC
+        self.assertIsNone(df.index.tz)
+        at_close = closed_only(raw.iloc[:2], pd.Timestamp("2026-12-22 16:00", tz="America/New_York"))
+        self.assertEqual(len(at_close), 2)  # the 15:30 bar ends at the 16:00 close, not 16:30
+
+
+class TestAllowlist(unittest.TestCase):
+    TRIALS = "trial,timestamp_utc,idea,area,by,verdict,notes\n1,t,a,new ideas,quant,REJECT,\n"
+    LESSONS = "| Date | Lesson | Evidence | Times tested | Times won |\n|---|---|---|---|---|\n"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.repo, self.sb = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "sb")
+        for d in (self.repo, self.sb):
+            os.makedirs(os.path.join(d, "reports"))
+            os.makedirs(os.path.join(d, "journal"))
+            os.makedirs(os.path.join(d, "risk"))
+            self._w(d, "reports/trials.csv", self.TRIALS)
+            self._w(d, "lessons.md", self.LESSONS)
+            self._w(d, "journal/2026-12-22.md", "old")
+            self._w(d, "risk/gate.py", "x = 1\n")
+        git = ["git", "-C", self.sb]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "b"], check=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _w(self, base, rel, text, mode="w"):
+        with open(os.path.join(base, rel), mode) as f:
+            f.write(text)
+
+    def _r(self, rel):
+        return open(os.path.join(self.repo, rel)).read()
+
+    def run_apply(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return apply_allowlist([self.sb, "--repo", self.repo])
+
+    def test_allowed_changes_applied(self):
+        self._w(self.sb, "journal/2026-12-23.md", "# autopsy")
+        self._w(self.sb, "lessons.md", "| 2026-12-23 | stops too wide | -0.27R | 0 | 0 |\n", "a")
+        self._w(self.sb, "reports/trials.csv", "2,t,b,new ideas,quant,REJECT,\n", "a")
+        applied, rejected = self.run_apply()
+        self.assertEqual(rejected, [])
+        self.assertEqual(self._r("journal/2026-12-23.md"), "# autopsy")
+        self.assertTrue(self._r("lessons.md").endswith("| 0 | 0 |\n") and self._r("lessons.md").startswith(self.LESSONS))
+        self.assertTrue(self._r("reports/trials.csv").endswith("2,t,b,new ideas,quant,REJECT,\n"))
+
+    def test_everything_else_rejected(self):
+        self._w(self.sb, "risk/gate.py", "x = 2\n")                    # locked file
+        self._w(self.sb, "journal/2026-12-22.md", "rewritten")          # existing journal
+        self._w(self.sb, "journal/notes.md", "free text")               # not a dated journal
+        self._w(self.sb, "lessons.md", "| hacked |\n")                  # rewrote, not appended
+        self._w(self.sb, "reports/trials.csv", "5,t,c,new ideas,quant,PASS,\n", "a")  # skips trial numbers
+        applied, rejected = self.run_apply()
+        self.assertEqual(applied, [])
+        self.assertEqual(len(rejected), 5)
+        self.assertEqual(self._r("risk/gate.py"), "x = 1\n")
+        self.assertEqual(self._r("journal/2026-12-22.md"), "old")
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "journal/notes.md")))
+        self.assertEqual(self._r("lessons.md"), self.LESSONS)
+        self.assertEqual(self._r("reports/trials.csv"), self.TRIALS)
+
+    def test_first_lesson_may_replace_placeholder_row(self):
+        placeholder = "| – | *(empty)* | | | |\n"
+        self._w(self.repo, "lessons.md", placeholder, "a")
+        self._w(self.sb, "lessons.md", self.LESSONS + "| 2026-12-23 | a lesson | 1 | 0 | 0 |\n")
+        applied, rejected = self.run_apply()
+        self.assertEqual(rejected, [])
+        self.assertEqual(self._r("lessons.md"), self.LESSONS + "| 2026-12-23 | a lesson | 1 | 0 | 0 |\n")
+
+    def test_append_rejected_if_real_file_moved_on(self):
+        self._w(self.sb, "reports/trials.csv", "2,t,b,new ideas,quant,REJECT,\n", "a")
+        self._w(self.repo, "reports/trials.csv", "2,t,other,new ideas,quant,REJECT,\n", "a")  # logged meanwhile
+        applied, rejected = self.run_apply()
+        self.assertEqual(applied, [])
+        self.assertEqual(self._r("reports/trials.csv").count("\n"), 3)  # nothing duplicated or overwritten
 
 
 if __name__ == "__main__":

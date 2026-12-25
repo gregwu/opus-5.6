@@ -21,9 +21,10 @@ if day.empty:
 for _, r in day.iterrows():
     slip = (r.actual_fill - r.expected_fill) / r.expected_fill * (1 if r.side == "long" else -1) * 100
     lines += [
-        f"TRADE {r.symbol} {r.side} · {'lost' if r.pnl_r < 0 else 'made'} {abs(r.pnl_r):.1f}x what we risked",
+        f"TRADE {r.symbol} {r.side} · {'lost' if r.pnl_r < 0 else 'made'} {abs(r.pnl_r):.2f}x what we risked",
         f"FILL expected {r.expected_fill:,.1f} · got {r.actual_fill:,.1f} · slippage {slip:.2f}%",
-        f"WORST POINT {r.worst_point_r:+.1f}x risk · BEST POINT {r.best_point_r:+.1f}x risk · costs {r.costs:.2f}",
+        f"WORST POINT {r.worst_point_r:+.2f}x risk · BEST POINT {r.best_point_r:+.2f}x risk · costs ${r.costs:.2f}"
+        + (f" ({r.costs / abs(r.pnl_usd / r.pnl_r):.4f}x risk)" if "pnl_usd" in r and r.pnl_r else ""),
         f"CONTEXT funding percentile {r.funding_pct_rank:.0f} at entry · volatility {r.vol_at_entry}",
         f"RULE {'followed' if bool(r.rule_followed) else 'NOT followed'}",
         "",

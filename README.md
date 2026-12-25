@@ -135,7 +135,7 @@ cd trading-desk
 # 1. A tester that can say NO: random prices
 python3 backtests/run.py data/demo_ETHUSDT_1h_random.csv 1 2026-11-01
 # PRACTICE (before cutoff): trades=1391 t=-3.53 bar=3.00 -> REJECT
-# EXAM (after cutoff):      trades=195  t=-1.31 bar=3.00 -> REJECT
+# EXAM (after cutoff):      trades=196  t=-1.37 bar=3.00 -> REJECT
 
 # 2. A tester that can say YES: a planted trend
 python3 backtests/run.py data/demo_ETHUSDT_1h_trend.csv 1 2026-11-01
@@ -144,9 +144,11 @@ python3 backtests/run.py data/demo_ETHUSDT_1h_trend.csv 1 2026-11-01
 
 # 3. Sunday: champion vs challenger "step aside when funding is extreme"
 python3 coach/promote.py data/demo_ETHUSDT_1h.csv --challenger trend50_funding --trials 3
-# RESULT: PROMOTED
+# RESULT: PROMOTED   (challenger t=3.97, bar 3.00)
 python3 coach/promote.py data/demo_ETHUSDT_1h.csv --challenger trend50_funding --trials 10000
-# RESULT: REJECTED   (the bar rose from 3.00 to 3.86: too many tries)
+# RESULT: PROMOTED   (bar 3.86: still under t=3.97)
+python3 coach/promote.py data/demo_ETHUSDT_1h.csv --challenger trend50_funding --trials 30000
+# RESULT: REJECTED   (the bar rose to 4.12: too many tries)
 
 # 4. The whole Sunday review, and the test suite
 python3 scripts/weekly_review.py
@@ -157,6 +159,8 @@ python3 -m unittest discover -s tests -v
 <sub>Outputs above were produced on the simulated demo data bundled in this repo. Real data: `python3 scripts/fetch_data.py --symbol ETHUSDT --interval 1h`.</sub>
 
 Then open the folder in Claude Code, `/model` → **Claude Opus 5.6**, and use the [Master Prompt](opus/master-prompt.md).
+
+No Claude for a role? Run it on a local model served by vLLM: [opus/local-llm.md](opus/local-llm.md) (`scripts/local_agent.sh quant "<task>"`, sandboxed, nothing copied back).
 
 ---
 
@@ -214,7 +218,7 @@ opus-5.6/
 │   ├── agents/                scout · quant · skeptic · coach
 │   ├── commands/              scout-night-shift · trade-autopsy · weekly-review · engine-grind
 │   └── skills/funding-filter/ a lesson that won 3 times
-├── opus/                      getting started · prompts · schedule · go-live · math · master prompt
+├── opus/                      getting started · prompts · schedule · go-live · math · master prompt · local LLM
 ├── data/                      demo data (simulated), gap checker, exam line
 ├── backtests/                 run.py (honest backtester + luck bar) · trials.py (trial log)
 ├── coach/                     autopsy.py · promote.py · next_focus.py (bandit)
