@@ -16,6 +16,8 @@ from fetch_funding import to_hourly  # noqa: E402
 from live.run import already_done, load_state, pending_bars, step  # noqa: E402
 from fetch_yf import closed_only, to_desk_format  # noqa: E402
 from apply_allowlist import main as apply_allowlist  # noqa: E402
+import status_page as SP  # noqa: E402
+import datetime as dt  # noqa: E402
 import shutil, subprocess  # noqa: E402
 
 
@@ -280,6 +282,32 @@ class TestAllowlist(unittest.TestCase):
         applied, rejected = self.run_apply()
         self.assertEqual(applied, [])
         self.assertEqual(self._r("reports/trials.csv").count("\n"), 3)  # nothing duplicated or overwritten
+
+
+class TestStatusPage(unittest.TestCase):
+    U = dt.timezone.utc
+    SOXL = SP.SCHEDULES["SOXL paper step"]["slots"]
+
+    def t(self, s):
+        return dt.datetime.fromisoformat(s).replace(tzinfo=self.U)
+
+    def test_last_expected_slot(self):
+        self.assertEqual(SP.last_expected(self.t("2026-12-24 16:00"), self.SOXL), self.t("2026-12-24 15:35"))
+        self.assertEqual(SP.last_expected(self.t("2026-12-24 15:40"), self.SOXL), self.t("2026-12-24 14:35"))  # grace
+        self.assertEqual(SP.last_expected(self.t("2026-12-26 12:00"), self.SOXL), self.t("2026-12-25 21:05"))  # Saturday
+
+    def test_late_and_ok(self):
+        log = "== 2026-12-24T14:35:01Z\nno new bar\n== 2026-12-24T15:35:02Z\nPAPER equity $1\n"
+        runs = SP.log_runs(log)
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(SP.job_health(self.t("2026-12-24 16:00"), self.SOXL, runs)[0], "OK")
+        self.assertEqual(SP.job_health(self.t("2026-12-24 17:00"), self.SOXL, runs)[0], "LATE")  # 16:35 missed
+        self.assertEqual(SP.job_health(self.t("2026-12-24 17:00"), self.SOXL, [])[0], "NEVER RAN")
+
+    def test_markdown_rows_skip_header_and_placeholder(self):
+        text = "| Date | Lesson |\n|---|---|\n| – | *(empty)* |\n| 2026-12-23 | a <b>lesson</b> |\n"
+        self.assertEqual(SP.md_table_rows(text), [["2026-12-23", "a <b>lesson</b>"]])
+        self.assertNotIn("<b>", SP.E("a <b>lesson</b>"))  # model text is escaped before it reaches the page
 
 
 if __name__ == "__main__":

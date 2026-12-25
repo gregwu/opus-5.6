@@ -125,6 +125,9 @@ done
 echo
 echo "== local_agent: exit $STATUS after $(( $(date +%s) - START ))s | transcript: $LOG"
 CHANGES=$(git -C "$SANDBOX" status --short)
+mkdir -p "$ROOT/logs"   # run index for scripts/status_page.py
+[ -f "$ROOT/logs/agent_runs.csv" ] || echo "started_utc,role,model,exit,seconds,files_changed,transcript" > "$ROOT/logs/agent_runs.csv"
+echo "$(date -u -d "@$START" +%FT%TZ),$(basename "$ROLE" .md),$SERVED,$STATUS,$(( $(date +%s) - START )),$(printf '%s' "$CHANGES" | grep -c . || true),$LOG" >> "$ROOT/logs/agent_runs.csv"
 if [ -z "$CHANGES" ]; then
   echo "== no files changed in the sandbox"
 else

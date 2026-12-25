@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desk system flow</title>
+<style>
+  :root { --ink:#1f2328; --muted:#57606a; --line:#57606a; --bg:#ffffff; }
+  body { font: 14px/1.45 system-ui, sans-serif; color: var(--ink); background: var(--bg); margin: 20px auto; max-width: 1320px; padding: 0 12px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.m { color: var(--muted); margin: 0 0 10px; }
+  svg { width: 100%; height: auto; display: block; }
+  .band rect { stroke: none; }
+  .band text { font-size: 12px; font-weight: 600; fill: #3b4048; }
+  .node { cursor: help; outline: none; }
+  .node rect { stroke-width: 1.4; rx: 7; }
+  .node .t { font-size: 12.5px; font-weight: 600; fill: var(--ink); }
+  .node .s { font-size: 10.5px; fill: var(--muted); }
+  .node:hover rect, .node:focus rect, .node.on rect { stroke-width: 2.6; filter: drop-shadow(0 2px 4px rgba(0,0,0,.18)); }
+  .edge { fill: none; stroke: var(--line); stroke-width: 1.5; marker-end: url(#arrow); }
+  .edge.fb { stroke-dasharray: 5 4; stroke: #8250df; marker-end: url(#arrowP); }
+  .edge.dim { opacity: .15; }
+  .node.dim { opacity: .3; }
+  .grp { fill: none; stroke: #9aa4ae; stroke-dasharray: 4 3; rx: 9; }
+  #tip { position: fixed; z-index: 10; max-width: 380px; background: #1f2328; color: #f6f8fa; padding: 10px 12px; border-radius: 8px;
+         font-size: 13px; line-height: 1.45; box-shadow: 0 6px 20px rgba(0,0,0,.25); pointer-events: none; opacity: 0; transition: opacity .12s; }
+  #tip.show { opacity: 1; }
+  #tip b { display: block; font-size: 14px; margin-bottom: 4px; }
+  #tip code { background: rgba(255,255,255,.12); padding: 0 3px; border-radius: 3px; font-size: 12px; }
+  #tip ul { margin: 4px 0 0 16px; padding: 0; }
+  .legend { display: flex; gap: 18px; flex-wrap: wrap; color: var(--muted); font-size: 12.5px; margin: 6px 0 12px; }
+  .legend span::before { content: ""; display: inline-block; width: 26px; height: 0; border-top: 2px solid #57606a; vertical-align: middle; margin-right: 6px; }
+  .legend span.fb::before { border-top: 2px dashed #8250df; }
+  .legend span.lock::before { border: 0; content: "🔒"; width: auto; }
+</style>
+</head>
+<body>
+<h1>Trading desk system flow</h1>
+<p class="m">Hover over a box (or tab to it) for details. Click a box to highlight its connections. This is paper trading only: no step places a real order.</p>
+<div class="legend">
+  <span>data / control flow</span>
+  <span class="fb">feedback (lessons, next focus)</span>
+  <span class="lock">only the human may edit</span>
+  <a href="status">→ live status page</a>
+</div>
+
+<svg id="flow" viewBox="0 0 1280 815" role="img" aria-label="Desk system flow diagram">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#57606a"/></marker>
+    <marker id="arrowP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8250df"/></marker>
+  </defs>
+  <g id="bands"></g>
+  <g id="edges"></g>
+  <g id="nodes"></g>
+</svg>
+<div id="tip" role="tooltip"></div>
+
+<script>
+const LANES = {
+  a: { y: 35,  h: 120, fill: "#eef6ff", stroke: "#0969da", label: ["1 · Data"] },
+  b: { y: 205, h: 160, fill: "#f3efff", stroke: "#8250df", label: ["2 · Research", "loop"] },
+  c: { y: 395, h: 105, fill: "#eaf7ee", stroke: "#1a7f37", label: ["3 · Paper", "trading", "(no AI)"] },
+  d: { y: 545, h: 155, fill: "#fff6e8", stroke: "#bf6a02", label: ["4 · Nightly", "Coach", "(local LLM)"] },
+  e: { y: 712, h: 90,  fill: "#f6f8fa", stroke: "#6e7781", label: ["5 · Visibility"] },
+};
+
+const N = (id, lane, x, y, w, h, t, s, tip) => ({ id, lane, x, y, w, h, t, s, tip });
+const NODES = [
+  // 1 · Data
+  N("binance", "a", 130, 50, 140, 44, "Binance klines", "data-api.binance.vision",
+    "<b>Binance public klines</b>ETHUSDT hourly bars from the public mirror (<code>api.binance.com</code> returns HTTP 451 here). <code>scripts/fetch_data.py --url</code> drops the bar that is still forming."),
+  N("funding", "a", 290, 50, 140, 44, "Binance funding", "monthly archive",
+    "<b>Funding rates</b>From the <code>data.binance.vision</code> monthly archive. <code>scripts/fetch_funding.py</code> aligns each rate to the hour it becomes known (no peeking) and forward-fills it."),
+  N("yf", "a", 130, 102, 140, 44, "yfinance", "SOXL 1h · SOXL/SOXX 1d",
+    "<b>Yahoo Finance (yfinance)</b><ul><li><code>fetch_yf.py</code>: SOXL hourly regular-session bars; keeps only bars that have closed</li><li><code>fetch_daily.py</code>: SOXL + SOXX daily, adjusted</li></ul>Also refreshed by the hourly paper job before each step."),
+  N("db", "a", 290, 102, 140, 44, "TimescaleDB", "bars table",
+    "<b>Your TimescaleDB</b>The original source of the SOXL hourly bars. The connection string lives in <code>.env.local</code>. Agents never see it: they work on a copy of the repo with every <code>.env*</code> file removed."),
+  N("fetch", "a", 480, 70, 170, 54, "Fetchers", "scripts/fetch_*.py",
+    "<b>Fetch scripts</b>Plain Python with no AI. They write tidy CSVs into <code>data/</code>, check for gaps, and drop any bar that has not closed yet."),
+  N("csv", "a", 710, 70, 180, 54, "data/*.csv", "ETH 1h · SOXL 1h · daily",
+    "<b>Price files</b><code>ETHUSDT_1h.csv</code>, <code>ETHUSDT_1h_funding.csv</code>, <code>SOXL_1h_rth.csv</code>, <code>SOXL_SOXX_1d.csv</code>. Research and the paper loop both read from here."),
+  N("exam", "a", 940, 70, 190, 54, "Exam line", "data after 2026-11-01",
+    "<b>The exam split</b>Everything after <code>2026-11-01</code> is the final exam. Rules are designed on the practice data only. Signals are computed on the full history (so indicators are warmed up), and only exam-period trades are graded. A signal may only use data from before the bar it trades."),
+
+  // 2 · Research loop
+  N("scout", "b", 130, 228, 150, 52, "Scout", "idea with a reason",
+    "<b>Scout</b>Finds strategy ideas that come with an economic reason and writes each one as a testable rule. It reads <code>playbook.md</code> and <code>lessons.md</code> first. It can never touch money.<br><br>Runs as a Claude Code subagent (<code>.claude/agents/scout.md</code>) or locally: <code>scripts/local_agent.sh scout \"…\"</code>."),
+  N("quant", "b", 310, 228, 150, 52, "Quant", "rule → code",
+    "<b>Quant</b>Turns the idea into a rule function in <code>backtests/run.py</code>, writes a no-peek test, runs the backtest, and logs the trial. It never grades its own work."),
+  N("backtest", "b", 490, 228, 150, 52, "Backtester", "backtests/run.py",
+    "<b>Honest backtester</b><ul><li>0.1% cost per side (fees + spread + slippage) on every trade</li><li>Practice/exam split at 2026-11-01</li><li>Pass bar: t-stat above max(3, luck bar for the number of trials so far)</li><li>Needs at least 100 trades</li></ul>"),
+  N("trials", "b", 670, 228, 150, 52, "reports/trials.csv", "every idea, append-only",
+    "<b>Trial log</b>Every idea and every change gets a row, including failures. The trial count raises the luck bar: the more ideas tried, the higher the t-stat a new one needs. 16 trials are logged so far."),
+  N("skeptic", "b", 850, 228, 150, 52, "Skeptic", "tries to kill it",
+    "<b>Skeptic</b>Looks for look-ahead bias, overfitting, cost mistakes and data-snooping. Read-only: it can't edit anything, only argue."),
+  N("promote", "b", 1030, 228, 150, 52, "Promotion gate", "coach/promote.py",
+    "<b>Champion / challenger gate</b>A challenger replaces the champion only if it beats it on the exam period by more than the luck bar. So far every challenger has been REJECTED."),
+  N("bandit", "b", 130, 300, 150, 46, "Next focus", "coach/next_focus.py",
+    "<b>Bandit</b>Reads the trial history (<code>reports/bandit.json</code>) and picks which family of ideas the Scout should explore next."),
+  N("playbook", "b", 1030, 300, 150, 46, "playbook.md", "rules that survived",
+    "<b>Playbook</b>Only rules that passed the gate are written here, and only promoted rules go on to paper trading. It currently holds 0 rules. The paper loop runs the demo <code>trend50</code> rule to exercise the plumbing."),
+
+  // 3 · Paper trading
+  N("cron1", "c", 130, 420, 150, 52, "cron (UTC)", "hourly, weekdays",
+    "<b>Hourly schedule</b><code>35 14-20 * * 1-5</code> and <code>5 20,21 * * 1-5</code>, in UTC (this cron ignores CRON_TZ). That is about 5 minutes after each regular-session bar closes, plus the 16:00 ET close."),
+  N("hourly", "c", 310, 420, 150, 52, "soxl_hourly.sh", "lock → fetch → step",
+    "<b>Hourly job</b>Takes a lock so two runs can't overlap, refreshes SOXL bars with yfinance, then runs one paper step. Log: <code>logs/soxl_paper.log</code>."),
+  N("live", "c", 490, 420, 150, 52, "live/run.py", "signal · --once catch-up",
+    "<b>Paper loop</b>Computes the rule's signal on closed bars only. With <code>--once</code> it handles every bar since the last heartbeat, so a missed run catches up instead of skipping bars. It contains no AI calls."),
+  N("risk", "c", 670, 420, 150, 52, "🔒 risk/ gate", "sizing · drawdown brake",
+    "<b>Risk desk</b>Plain code that decides position size, applies the drawdown brake and runs the pre-trade check. It can't be talked out of a NO. Only the human may change <code>risk/</code>; a deny rule blocks AI edits there."),
+  N("fill", "c", 850, 420, 150, 52, "Simulated fill", "0.1% per side",
+    "<b>Paper fill</b>A simulated fill at the bar price, with costs of 0.1% per side. There is no broker connection: no real order is ever sent."),
+  N("state", "c", 1030, 420, 150, 52, "Paper account", "paper_state / trades",
+    "<b>Paper account files</b><code>reports/paper_state_SOXL.json</code> (cash, position, stop, heartbeat) and <code>reports/paper_trades_SOXL.csv</code> (closed trades). Both are git-ignored."),
+
+  // 4 · Nightly Coach
+  N("cron2", "d", 130, 575, 140, 46, "cron 21:30 UTC", "weekdays",
+    "<b>Nightly schedule</b><code>30 21 * * 1-5</code>, which is after the US close. Log: <code>logs/nightly_coach.log</code>."),
+  N("nightly", "d", 290, 575, 140, 46, "nightly_coach.sh", "skip if no trades",
+    "<b>Nightly Coach job</b>If no trade closed that day, it stops without calling the model. If that day's journal already exists, it also skips. Otherwise it builds the autopsy and hands it to the local Coach."),
+  N("autopsy", "d", 450, 575, 140, 46, "autopsy.py", "facts per trade",
+    "<b>Trade autopsy</b>For each closed trade: entry, exit, P&amp;L in dollars and in R (multiples of risk), worst and best point, and costs. Every number comes from code, not from the model."),
+  N("sandbox", "d", 610, 575, 140, 46, "local_agent.sh", "sandbox copy, no .env",
+    "<b>Sandbox</b>Copies the repo to a temp folder without <code>.env*</code>, <code>.git</code>, secrets or paper state. The agent's tools run in Docker with networking disabled. Each run is logged to <code>logs/agent_runs.csv</code>."),
+  N("hermes", "d", 770, 575, 140, 46, "Hermes agent", "Coach role",
+    "<b>Hermes Agent</b>An agent tool that supports local models natively. It follows <code>AGENTS.md</code> and the Coach role prompt, with terminal and file tools inside the sandbox only."),
+  N("allow", "d", 930, 575, 140, 46, "apply_allowlist.py", "only safe writes back",
+    "<b>Allowlist copy-back</b>Nothing the agent writes reaches the real repo except:<ul><li>a new <code>journal/YYYY-MM-DD.md</code> (never overwrites)</li><li>up to 5 lines appended to <code>lessons.md</code></li><li>rows appended to <code>trials.csv</code> with consecutive numbers</li></ul>Everything else is rejected and logged."),
+  N("journal", "d", 1090, 575, 140, 46, "journal/ · lessons", "+ trials.csv",
+    "<b>What the Coach leaves behind</b>One autopsy file per day, plus lessons, which the Scout reads before its next idea (the dashed purple line)."),
+  N("vllm", "d", 690, 645, 140, 44, "vLLM · Qwen", "127.0.0.1:8000",
+    "<b>Current local model</b><code>nvidia/Qwen3.6-35B-A3B-NVFP4</code> in the <code>qwen-vllm</code> Docker container, listening on localhost only."),
+  N("loyal", "d", 850, 645, 140, 44, "llama.cpp · Loyal", "127.0.0.1:8080 (trial)",
+    "<b>Candidate model</b><code>loyal-6gb.gguf</code> on a patched llama.cpp build. It is being compared with Qwen and replaces it only if it wins on accuracy, write-up errors and run time."),
+
+  // 5 · Visibility
+  N("cron3", "e", 130, 735, 150, 48, "cron every 10 min", "regenerates page",
+    "<b>Page refresh</b>Rebuilds the status page every 10 minutes."),
+  N("statuspy", "e", 310, 735, 150, 48, "status_page.py", "reads state + logs",
+    "<b>Status page generator</b>Reads the paper state, trades, <code>trials.csv</code>, the journal, cron logs and <code>agent_runs.csv</code>, and probes both model servers. A job is LATE if its slot passed more than 10 minutes ago without a run."),
+  N("html", "e", 490, 735, 170, 48, "status.html", "read-only, auto-refresh",
+    "<b>Status page</b>A static HTML page with no buttons, so it can't trigger agents or trades. It shows a <i>Needs attention</i> block when something is late or failing."),
+];
+
+const E = (d, fb) => ({ d, fb });
+const EDGES = [
+  E("M440,98 L480,98"), E("M650,97 L710,97"),
+  E("M800,124 L800,180 L540,180 L540,228"),
+  E("M1035,124 L1035,165 L590,165 L590,228"),
+  E("M280,254 L310,254"), E("M460,254 L490,254"), E("M640,254 L670,254"), E("M820,254 L850,254"), E("M1000,254 L1030,254"),
+  E("M1105,280 L1105,300"),
+  E("M745,280 L745,323 L280,323"),
+  E("M205,300 L205,280"),
+  E("M280,446 L310,446"), E("M460,446 L490,446"), E("M640,446 L670,446"), E("M820,446 L850,446"), E("M1000,446 L1030,446"),
+  E("M1105,472 L1105,525 L520,525 L520,575"),
+  E("M270,598 L290,598"), E("M430,598 L450,598"), E("M590,598 L610,598"), E("M750,598 L770,598"), E("M910,598 L930,598"), E("M1070,598 L1090,598"),
+  E("M760,645 L820,621"), E("M920,645 L860,621"),
+  E("M280,759 L310,759"), E("M460,759 L490,759"),
+  E("M1230,598 L1258,598 L1258,196 L170,196 L170,228", true),
+];
+
+const svg = "http://www.w3.org/2000/svg";
+const el = (tag, attrs, parent) => { const e = document.createElementNS(svg, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent && parent.appendChild(e); return e; };
+
+const bands = document.getElementById("bands");
+for (const k in LANES) {
+  const L = LANES[k], g = el("g", { class: "band" }, bands);
+  el("rect", { x: 8, y: L.y, width: 1264, height: L.h, rx: 10, fill: L.fill }, g);
+  el("rect", { x: 8, y: L.y, width: 5, height: L.h, fill: L.stroke }, g);
+  L.label.forEach((line, i) => { const t = el("text", { x: 22, y: L.y + 22 + i * 16 }, g); t.textContent = line; });
+}
+el("rect", { class: "grp", x: 120, y: 42, width: 320, height: 112 }, bands);
+
+const edgeEls = EDGES.map(e => el("path", { class: "edge" + (e.fb ? " fb" : ""), d: e.d }, document.getElementById("edges")));
+
+const nodesG = document.getElementById("nodes");
+const nodeEls = {};
+for (const n of NODES) {
+  const L = LANES[n.lane];
+  const g = el("g", { class: "node", tabindex: 0, "data-id": n.id, role: "button", "aria-label": n.t + ": " + n.s }, nodesG);
+  el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: "#fff", stroke: L.stroke }, g);
+  const t = el("text", { class: "t", x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle" }, g); t.textContent = n.t;
+  const s = el("text", { class: "s", x: n.x + n.w / 2, y: n.y + n.h / 2 + 12, "text-anchor": "middle" }, g); s.textContent = n.s;
+  nodeEls[n.id] = { g, n };
+}
+
+// tooltip
+const tip = document.getElementById("tip");
+function place(x, y) {
+  const r = tip.getBoundingClientRect();
+  let left = x + 14, top = y + 14;
+  if (left + r.width > innerWidth - 8) left = x - r.width - 14;
+  if (top + r.height > innerHeight - 8) top = y - r.height - 14;
+  tip.style.left = Math.max(8, left) + "px"; tip.style.top = Math.max(8, top) + "px";
+}
+function show(n, x, y) { tip.innerHTML = n.tip; tip.classList.add("show"); place(x, y); }
+function hide() { tip.classList.remove("show"); }
+for (const id in nodeEls) {
+  const { g, n } = nodeEls[id];
+  g.addEventListener("mousemove", ev => show(n, ev.clientX, ev.clientY));
+  g.addEventListener("mouseleave", hide);
+  g.addEventListener("focus", () => { const r = g.getBoundingClientRect(); show(n, r.right, r.top); });
+  g.addEventListener("blur", hide);
+  g.addEventListener("click", () => highlight(id));
+  g.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); highlight(id); } });
+}
+
+// click to highlight edges that touch a node
+function touches(path, n) {
+  const pts = path.getAttribute("d").match(/-?\d+(\.\d+)?,-?\d+(\.\d+)?/g).map(p => p.split(",").map(Number));
+  const ends = [pts[0], pts[pts.length - 1]];
+  return ends.some(([x, y]) => x >= n.x - 2 && x <= n.x + n.w + 2 && y >= n.y - 2 && y <= n.y + n.h + 2);
+}
+let active = null;
+function highlight(id) {
+  active = active === id ? null : id;
+  for (const k in nodeEls) nodeEls[k].g.classList.remove("on", "dim");
+  edgeEls.forEach(p => p.classList.remove("dim"));
+  if (!active) return;
+  const n = nodeEls[active].n;
+  const linked = new Set([active]);
+  edgeEls.forEach(p => {
+    if (touches(p, n)) {
+      for (const k in nodeEls) if (k !== active && touches(p, nodeEls[k].n)) linked.add(k);
+    } else p.classList.add("dim");
+  });
+  for (const k in nodeEls) nodeEls[k].g.classList.add(linked.has(k) ? "on" : "dim");
+}
+</script>
+</body>
+</html>
