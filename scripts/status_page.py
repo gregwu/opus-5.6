@@ -162,6 +162,118 @@ def engine_rows(ideas):
     return out
 
 
+AGENT_PROC = re.compile(r"^\S*bash \S*scripts/local_agent\.sh \w+")   # the script itself, not a command that names it
+
+
+STEP_LIMIT_MIN = {"quant": 60, "skeptic": 60, "practice": 240, "exam": 240}   # the manager's own timeouts
+
+
+def manager_health(now, beat, unit_state, current):
+    """(status, warning or None) for the desk manager. Pure (tested).
+    beat: last heartbeat (datetime) or None; unit_state: systemd ActiveState; current: the step in progress or None."""
+    if unit_state == "deactivating":
+        return "STOPPING", None   # a restart or stop was asked for: it finishes its current step first
+    if beat is None or now - beat >= dt.timedelta(minutes=30):
+        return "DOWN", f"Desk manager: no heartbeat since {fmt(beat)} (systemd: {unit_state or 'unknown'})"
+    if current:
+        mins = (now - dt.datetime.fromisoformat(current["since"])).total_seconds() / 60
+        limit = STEP_LIMIT_MIN.get(current["action"])
+        if limit and mins > limit + 10:
+            return "STUCK", (f"Desk manager: step {current['action']} · {current['name']} has run {mins:.0f} min, "
+                             f"over its {limit}-minute limit")
+    return "OK", None
+
+
+def fill_progress(log_text):
+    """(done, total, current spec) from a fill_minute_cache.sh log. Pure (tested)."""
+    m = re.search(r"for (\d+) specs", log_text or "")
+    lines = [l for l in (log_text or "").splitlines() if l.startswith("-- ")]
+    done = sum(1 for l in lines if "{" in l or "FAILED" in l)
+    current = lines[-1].split()[1] if lines and "{" not in lines[-1] and "FAILED" not in lines[-1] else ""
+    return done, int(m.group(1)) if m else 0, current
+
+
+def running_now(now, state, procs, fill_lock_pid_alive, fill_log):
+    """Rows [what, detail, since] for work in progress. Pure: process list and files are passed in.
+    procs: [(pid, elapsed_seconds, args)]."""
+    rows = []
+    cur = state.get("current")
+    if cur:
+        since = dt.datetime.fromisoformat(cur["since"])
+        rows.append(["Desk manager step", f"{cur['action']} · {cur['name']}", f"{fmt(since)} ({int((now - since).total_seconds() // 60)} min)"])
+    for pid, secs, args in procs:
+        if AGENT_PROC.match(args):
+            parts = args.split("local_agent.sh", 1)[1].split()
+            role = parts[0] if parts else "?"
+            idea = re.search(r"ideas/([a-z0-9_]+)\.md|reviews/([a-z0-9_]+)\.md", args)
+            rows.append([f"Local agent ({role})", (idea.group(1) or idea.group(2)) if idea else "", f"{secs // 60} min"])
+        elif args.split()[0].endswith("/desk_export"):
+            spec = re.search(r"--spec \S*?([A-Za-z0-9_.-]+)\.json", args)
+            uni = re.search(r"--universe (\S+)", args)
+            mode = "cache fill" if "--prefetch-only" in args else "engine run"
+            rows.append([f"rustish engine ({mode})", f"{spec.group(1) if spec else '?'} · {uni.group(1) if uni else '?'}", f"{secs // 60} min"])
+    if fill_lock_pid_alive:
+        done, total, current = fill_progress(fill_log)
+        rows.append(["Minute-cache fill", f"{done} of {total} specs done" + (f", now {current}" if current else "")
+                     + " · intraday scoring waits for it", ""])
+    return rows
+
+
+RUN_START, RUN_END = "<!--running-->", "<!--/running-->"
+# Re-fetches this same page every 30 s and swaps in only the Running now section, so it stays current
+# between full rebuilds (the desk manager rewrites that section every minute) without a page reload.
+LIVE_JS = ("<script>setInterval(async()=>{try{const r=await fetch(location.href.split('#')[0],{cache:'no-store'});"
+           "if(!r.ok)return;const d=new DOMParser().parseFromString(await r.text(),'text/html');"
+           "const n=d.getElementById('running'),o=document.getElementById('running');if(n&&o)o.replaceWith(n)}catch(e){}},30000)</script>")
+
+
+def running_section(now):
+    """The Running now section, between markers so splice_running() can swap it in place."""
+    import subprocess
+    try:
+        ps = subprocess.run(["ps", "-eo", "pid=,etimes=,args="], capture_output=True, text=True, timeout=10).stdout
+        procs = [(int(a), int(b), c) for a, b, c in (l.strip().split(None, 2) for l in ps.splitlines() if l.strip().count(" ") >= 2)]
+    except Exception:
+        procs = []
+    procs = [p for p in procs if AGENT_PROC.match(p[2]) or p[2].split()[0].endswith("/desk_export")]
+    try:
+        os.kill(int(read("logs/minute_cache_fill.lock").strip()), 0)
+        filling = True
+    except (OSError, ValueError):
+        filling = False
+    fill_log = read("logs/fill_minute_cache_practice.log") or read("logs/fill_minute_cache.log")
+    rn = running_now(now, json.loads(read("reports/manager_state.json") or "{}"), procs, filling, fill_log)
+    body = (table(["What", "Detail", "Running for"], [[E(c) for c in r] for r in rn])
+            if rn else "<p class=m>Nothing running.</p>")
+    return (f"{RUN_START}<section id=running><h2>Running now</h2>"
+            f"<p class=m>Updated {fmt(now)} · refreshes itself every minute</p>{body}</section>{RUN_END}")
+
+
+def splice_running(page, section):
+    """Replace the marked Running now section of a built page; None if the page has no markers."""
+    i, j = page.find(RUN_START), page.find(RUN_END)
+    if i < 0 or j < i:
+        return None
+    return page[:i] + section + page[j + len(RUN_END):]
+
+
+def write_page(out, make):
+    """make(old_page_or_None) -> new page. Locked so the minute splice and the 10-minute rebuild never
+    overwrite each other with a stale copy; atomic so the page is never half-written."""
+    import fcntl
+    with open(out + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            old = open(out, encoding="utf-8").read()
+        except OSError:
+            old = None
+        page = make(old)
+        tmp = out + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(page)
+        os.replace(tmp, out)
+
+
 def trials_for(name, trials):
     """(tests, gates): trials that tested rule `name` (whole-word match, so trend50 != trend50_funding),
     and champion/challenger gate trials where it was the challenger."""
@@ -211,7 +323,7 @@ def rule_link(name, has_card):
 def badge(s):
     color = {"OK": "#1a7f37", "UP": "#1a7f37", "PASS": "#1a7f37", "PROMOTED": "#1a7f37",
              "LATE": "#b35900", "PAPER": "#555", "WAITING": "#6e7781", "CANDIDATE": "#1a7f37",
-             "practice_pass": "#9a6700", "accepted": "#1f6feb"}.get(s, "#b42318")
+             "practice_pass": "#9a6700", "accepted": "#1f6feb", "STOPPING": "#6e7781"}.get(s, "#b42318")
     return f'<span class="b" style="background:{color}">{E(s)}</span>'
 
 
@@ -250,11 +362,19 @@ def build(now):
     beat = read("logs/manager_heartbeat").strip()
     if beat:  # the desk manager writes this every pass (10 min); 30 min of silence means it is down or stuck
         last = dt.datetime.fromisoformat(beat)
-        state = "OK" if now - last < dt.timedelta(minutes=30) else "DOWN"
-        if state != "OK":
-            warnings.append(f"Desk manager: no heartbeat since {fmt(last)}")
-        paused = " · PAUSED" if os.path.exists(os.path.join(ROOT, "logs", "MANAGER_PAUSE")) else ""
         st_m = json.loads(read("reports/manager_state.json") or "{}")
+        try:
+            import subprocess
+            unit = subprocess.run(["systemctl", "--user", "show", "desk-manager", "-p", "ActiveState", "--value"],
+                                  capture_output=True, text=True, timeout=10).stdout.strip()
+        except Exception:
+            unit = ""
+        state, warn = manager_health(now, last, unit, st_m.get("current"))
+        if warn:
+            warnings.append(warn)
+        paused = " · PAUSED" if os.path.exists(os.path.join(ROOT, "logs", "MANAGER_PAUSE")) else ""
+        if state == "STOPPING":
+            paused += " · restart queued, finishing its current step"
         stages = {}
         for i in st_m.get("ideas", {}).values():
             stages[i["stage"]] = stages.get(i["stage"], 0) + 1
@@ -264,6 +384,8 @@ def build(now):
         hrows.append(["Desk manager (agent of agents)", badge(state), fmt(last), "every 10 min",
                       f"<code>{E(info + paused)}</code>"])
     out.append("<h2>Health</h2>" + table(["Part", "Status", "Last run", "Expected by", "Last outcome"], hrows))
+
+    out.append(running_section(now))  # also refreshed every minute by the desk manager (--running)
 
     # paper account
     st = json.loads(read("reports/paper_state_SOXL.json") or "{}")
@@ -404,20 +526,21 @@ def build(now):
            ".ok{background:#0f2417;border:1px solid #1a7f37;padding:8px 12px;border-radius:6px}.m{color:#8b949e}")
     return (f"<!doctype html><html><head><meta charset=utf-8><meta http-equiv=refresh content=300>"
             f"<title>Desk status</title><style>{css}</style></head><body><h1>Desk status</h1>"
-            f"<p class=m>Generated {fmt(now)} · paper trading only · read-only page · <a href=flow>system flow diagram</a></p>{warn}{''.join(out)}</body></html>")
+            f"<p class=m>Generated {fmt(now)} · paper trading only · read-only page · <a href=flow>system flow diagram</a></p>{warn}{''.join(out)}{LIVE_JS}</body></html>")
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(ROOT, "reports", "status.html"))
+    ap.add_argument("--running", action="store_true", help="only refresh the Running now section (cheap; run every minute)")
     a = ap.parse_args(argv)
-    page = build(dt.datetime.now(UTC))
-    tmp = a.out + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(page)
-    os.replace(tmp, a.out)  # never serve a half-written page
+    now = dt.datetime.now(UTC)
+    if a.running:
+        sec = running_section(now)
+        write_page(a.out, lambda old: (old and splice_running(old, sec)) or build(now))
+    else:
+        write_page(a.out, lambda old: build(now))
     print("wrote", a.out)
-
 
 if __name__ == "__main__":
     main()

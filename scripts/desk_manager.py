@@ -644,7 +644,13 @@ def tick(st):
         act = next_action(st["ideas"], agent_ok, engine_ok=not filling())
         if act is None:
             break
-        step(st, *act)
+        st["current"] = {"action": act[0], "name": act[1],
+                         "since": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+        save_state(st)   # the status page shows the step in progress
+        try:
+            step(st, *act)
+        finally:
+            st.pop("current", None)
         save_state(st)
         report(st)
         if act[0] in ("quant", "skeptic"):
@@ -671,9 +677,21 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     log(f"desk manager started (pid {os.getpid()}), tick {TICK}s, max {MAX_AGENT_RUNS} agent runs/day")
+
+    def beat():   # every minute while the process lives, also during a long step (an agent run can take an hour)
+        import threading
+        while True:
+            with open(HEARTBEAT, "w") as f:
+                f.write(dt.datetime.now(dt.timezone.utc).isoformat())
+            try:  # keep the status page's Running now section current between its 10-minute rebuilds
+                subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "status_page.py"), "--running"],
+                               cwd=ROOT, capture_output=True, timeout=50)
+            except Exception:
+                pass
+            threading.Event().wait(60)
+    import threading
+    threading.Thread(target=beat, daemon=True).start()
     while not _stop:
-        with open(HEARTBEAT, "w") as f:
-            f.write(dt.datetime.now(dt.timezone.utc).isoformat())
         try:
             tick(st)
         except Exception as e:  # keep running; the error is logged and the step retried next pass

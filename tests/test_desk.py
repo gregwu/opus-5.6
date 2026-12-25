@@ -706,6 +706,53 @@ class TestEngineIdeas(unittest.TestCase):
         self.assertEqual(b["close"].iloc[-1], 6 * 60 + 59)                     # 15:59 ET, nothing after the close
 
 
+    def test_manager_health(self):
+        import datetime as _dt
+        import status_page as SP
+        now = _dt.datetime(2026, 12, 25, 23, 30, tzinfo=_dt.timezone.utc)
+        fresh, old = now - _dt.timedelta(minutes=2), now - _dt.timedelta(minutes=42)
+        self.assertEqual(SP.manager_health(now, fresh, "active", None), ("OK", None))
+        self.assertEqual(SP.manager_health(now, old, "deactivating", None)[0], "STOPPING")   # restart queued
+        self.assertEqual(SP.manager_health(now, old, "active", None)[0], "DOWN")
+        self.assertEqual(SP.manager_health(now, None, "inactive", None)[0], "DOWN")
+        cur = {"action": "quant", "name": "x", "since": "2026-12-25T22:10:00+00:00"}           # 80 min, limit 60
+        st, warn = SP.manager_health(now, fresh, "active", cur)
+        self.assertEqual(st, "STUCK")
+        self.assertIn("over its 60-minute limit", warn)
+        cur["since"] = "2026-12-25T23:00:00+00:00"
+        self.assertEqual(SP.manager_health(now, fresh, "active", cur), ("OK", None))
+
+    def test_running_section_splices_in_place(self):
+        import status_page as SP
+        page = f"<h1>x</h1>{SP.RUN_START}<section id=running>old</section>{SP.RUN_END}<h2>Rules</h2>"
+        new = SP.splice_running(page, f"{SP.RUN_START}<section id=running>new</section>{SP.RUN_END}")
+        self.assertEqual(new, f"<h1>x</h1>{SP.RUN_START}<section id=running>new</section>{SP.RUN_END}<h2>Rules</h2>")
+        self.assertIsNone(SP.splice_running("<h1>no markers</h1>", "s"))  # caller falls back to a full build
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "status.html")
+            SP.write_page(out, lambda old: "first" if old is None else "bad")
+            SP.write_page(out, lambda old: old + "+second")
+            self.assertEqual(open(out).read(), "first+second")
+
+    def test_running_now(self):
+        import datetime as _dt
+        import status_page as SP
+        now = _dt.datetime(2026, 12, 25, 23, 30, tzinfo=_dt.timezone.utc)
+        procs = [(1, 1800, "bash /x/scripts/local_agent.sh quant Implement the idea card ideas/double_rsi.md as ONE"),
+                 (2, 300, "/w/target/release/desk_export --spec /a/lab_fade.json --universe gappers --prefetch-only"),
+                 (3, 5, "/bin/bash -c echo scripts/local_agent.sh is mentioned here")]
+        procs = [p for p in procs if SP.AGENT_PROC.match(p[2]) or p[2].split()[0].endswith("/desk_export")]
+        log = "filling a .. b for 44 specs\n-- ha.json SOXL {\"x\":1}\n-- lab_fade.json gappers "
+        rows = SP.running_now(now, {"current": {"action": "practice", "name": "x", "since": "2026-12-25T23:20:00+00:00"}},
+                              procs, True, log)
+        self.assertEqual(rows[0][:2], ["Desk manager step", "practice · x"])
+        self.assertIn("10 min", rows[0][2])
+        self.assertEqual(rows[1][:2], ["Local agent (quant)", "double_rsi"])
+        self.assertEqual(rows[2][:2], ["rustish engine (cache fill)", "lab_fade · gappers"])
+        self.assertIn("1 of 44 specs done, now lab_fade.json", rows[3][1])
+        self.assertEqual(len(rows), 4)                                            # the shell that names it is ignored
+        self.assertEqual(SP.running_now(now, {}, [], False, ""), [])
+
     def test_status_page_shows_engine_specs_and_rows(self):
         import json as _j
         import status_page as SP
