@@ -1,0 +1,44 @@
+{
+  "name": "idea_sweep_reclaim_volume_scalp",
+  "description": "Scalp the 5m liquidity sweep itself: a bar that takes out the prior 20 bars' low on heavy relative volume and closes back above it, held for a small fixed target and a one-hour time stop.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "ema50_dist",
+        "op": "gt",
+        "tf": "1d",
+        "value": -0.02
+      },
+      {
+        "ind": "sweep_low",
+        "op": "gt",
+        "tf": "5m",
+        "value": 0.5
+      },
+      {
+        "ind": "rvol",
+        "op": "gt",
+        "tf": "5m",
+        "value": 1.8
+      }
+    ],
+    "entry_tf": "5m",
+    "max_hold_minutes": 60,
+    "sell": [
+      {
+        "ind": "rsi",
+        "op": "cross_above",
+        "tf": "5m",
+        "value": 65.0
+      }
+    ],
+    "stop_loss_pct": 0.018,
+    "take_profit_pct": 0.012
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "own idea"
+  },
+  "created_at": "2026-10-28T06:22:36.820380985Z"
+}

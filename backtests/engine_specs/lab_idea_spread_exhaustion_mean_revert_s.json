@@ -1,0 +1,45 @@
+{
+  "name": "idea_spread_exhaustion_mean_revert_short",
+  "description": "Short an overextended gapper whose 5m price has stretched more than 6% above its own EMA50 once momentum rolls (RSI crosses back down through 70), covering when price returns to within 1% of that fast mean.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "gap",
+        "op": "gt",
+        "tf": "5m",
+        "value": 0.15
+      },
+      {
+        "ind": "ema50_dist",
+        "op": "gt",
+        "tf": "5m",
+        "value": 0.06
+      },
+      {
+        "ind": "rsi",
+        "op": "cross_below",
+        "tf": "5m",
+        "value": 70
+      }
+    ],
+    "direction": "short",
+    "entry_tf": "5m",
+    "max_hold_minutes": 180,
+    "sell": [
+      {
+        "ind": "ema50_dist",
+        "op": "cross_below",
+        "tf": "5m",
+        "value": 0.01
+      }
+    ],
+    "stop_loss_pct": 0.045,
+    "take_profit_pct": 0.06
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "https://www.daytradingprofitcalculator.com/education/gap-up-pattern"
+  },
+  "created_at": "2026-10-28T14:30:08.876934490Z"
+}
