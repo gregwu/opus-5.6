@@ -505,6 +505,17 @@ def table(head, body):
     return f"<table><tr>{h}</tr>{b or '<tr><td colspan=99>none</td></tr>'}</table>"
 
 
+def variant_label(label):
+    """A variant key's label in words: '5m_5_34_5_either' -> '5m · MACD 5/34/5 · either divergence'."""
+    m = re.fullmatch(r"(?:(\d+m)_)?(\d+)_(\d+)_(\d+)_(either|rsi|macd)(?:_only)?", label)
+    if not m:
+        return label.replace("_", " ")
+    tf, a, b, c, div = m.groups()
+    return " · ".join(x for x in (tf, f"MACD {a}/{b}/{c}",
+                                  {"either": "either divergence", "rsi": "RSI divergence only",
+                                   "macd": "MACD divergence only"}[div]) if x)
+
+
 def fmt(t):
     return pt(t).strftime("%a %Y-%m-%d %H:%M PT") if t else "–"
 
@@ -646,7 +657,12 @@ def build(now):
     catalog += engine_catalog(ROOT)
     coded = {r["name"] for r in catalog}
 
-    def idea_cell(card, doc):
+    def idea_cell(card, doc, name=""):
+        base, _, label = name.partition("__")
+        if not card and label and base in cards:   # a variant of a card's sweep (RULES key base__label)
+            return (f'<span class=m>variant of</span> <code>{E(base)}</code>: '
+                    f'<b>{E(variant_label(label))}</b><br><span class=m>same idea as the card; the sweep is in its '
+                    f'Variants field: {inline_md(cards[base].get("Variants", "not recorded"))}</span>')
         if not card:
             return E(doc.split("\n\n")[0].replace("\n", " ")) + '<br><span class=m>no idea card in ideas/</span>'
         return (f"<b>{inline_md(card.get('Rule (ONE sentence)', ''))}</b><br><span class=m>{inline_md(card.get('Shape', ''))}"
@@ -667,7 +683,7 @@ def build(now):
         hist = table(["#", "Date", "Verdict", "What was tested", "Notes"],
                      [[E(t["trial"]), E(t["timestamp_utc"][:10]), badge(t["verdict"]), E(t["idea"]),
                        E(t["notes"]) or '<span class=m>–</span>'] for t in (tests + gates)[::-1]])
-        rr.append([rule_link(r["name"], bool(card)), idea_cell(card, r["doc"]),
+        rr.append([rule_link(r["name"], bool(card)), idea_cell(card, r["doc"], r["name"]),
                    E(f"#{last['trial']}") if last else "–", tnum(pt), tnum(et),
                    badge(last["verdict"]) if last else '<span class=m>untested</span>',
                    f"<details><summary>{len(tests)} test{'s' * (len(tests) != 1)}, "

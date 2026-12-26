@@ -2157,6 +2157,12 @@ class TestMinutePanel(unittest.TestCase):
         self.assertTrue(((mins >= 360) & (mins <= 540)).all())                  # 06:00-09:00 PT
         self.assertEqual(int(pt.dt.date.value_counts().max()), 1)               # one trade a day
 
+    def test_status_page_names_a_variant_row_in_words(self):
+        import status_page as SP
+        self.assertEqual(SP.variant_label("5m_5_34_5_either"), "5m · MACD 5/34/5 · either divergence")
+        self.assertEqual(SP.variant_label("5m_12_26_9_rsi"), "5m · MACD 12/26/9 · RSI divergence only")
+        self.assertEqual(SP.variant_label("thr_2pct"), "thr 2pct")                # other sweeps: plain words
+
     def test_reset_day_frees_todays_turns_but_keeps_the_total(self):
         import ensembles as EN
         with tempfile.TemporaryDirectory() as root:
