@@ -169,6 +169,41 @@ def check_idea(rel, sandbox, repo, desk_source=False, source_prefix="reports/ana
     return None
 
 
+MAX_RULE_KEYS = 12   # the card's rule + its Variants (desk_manager.MAX_VARIANTS)
+VARIANT_LABEL = re.compile(r"[a-z0-9_]{1,40}")
+
+
+def card_variants(repo, name):
+    """How many variants the card ideas/<name>.md lists in its Variants field (';'-separated), 0 without one."""
+    card = os.path.join(repo, "ideas", f"{name}.md")
+    for line in (read(card) if os.path.exists(card) else "").splitlines():
+        m = CARD_LINE.match(line)
+        if m and m.group(1).strip() == "Variants":
+            return len([v for v in m.group(2).split(";") if v.strip()])
+    return 0
+
+
+def rule_keys_error(keys, name, variants=0):
+    """None when RULES holds the card's rule `name` plus at most `variants` keys `name__<label>`; else why not. A key
+    with another spelling would never be scored (score_rule.variant_keys), so it is refused, not dropped."""
+    if not keys or name not in keys:
+        return (f"RULES must be {{'{name}': <function>" + (", '" + name + "__<label>': <function>, ..." if variants else "")
+                + f"}}, found keys {keys}: copy the name '{name}' exactly from the task")
+    wrong = [k for k in keys if k != name and not (k.startswith(name + "__") and VARIANT_LABEL.fullmatch(k[len(name) + 2:]))]
+    if wrong:
+        return (f"RULES keys {wrong} are not '{name}' or '{name}__<label>' (label: lowercase letters, digits, _): "
+                f"copy the name '{name}' exactly from the task; a misspelled key is never scored")
+    if len(set(keys)) != len(keys):
+        return f"RULES has a key twice: {sorted(k for k in set(keys) if keys.count(k) > 1)}"
+    if len(keys) - 1 > variants:
+        return (f"RULES has {len(keys) - 1} variant key(s) but the card lists {variants}: "
+                "write exactly the card's variants, no others" if variants else
+                f"RULES must be {{'{name}': <function>}}: the card has no Variants field, found keys {keys}")
+    if len(keys) > MAX_RULE_KEYS:
+        return f"RULES has {len(keys)} keys, at most {MAX_RULE_KEYS}"
+    return None
+
+
 def check_rule(rel, sandbox, repo, name, update=False):
     import ast
     if rel != f"backtests/agent_rules/{name}.py":
@@ -202,9 +237,8 @@ def check_rule(rel, sandbox, repo, name, update=False):
         if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "RULES" for t in node.targets) \
                 and isinstance(node.value, ast.Dict):
             keys = [k.value for k in node.value.keys if isinstance(k, ast.Constant)]
-    if keys != [name]:
-        return f"{rel}: RULES must be {{'{name}': <function>}}, found keys {keys}"
-    return None
+    why = rule_keys_error(keys, name, card_variants(repo, name))
+    return f"{rel}: {why}" if why else None
 
 
 def check_review(rel, sandbox, repo, name):

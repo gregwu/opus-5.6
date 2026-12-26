@@ -2102,6 +2102,33 @@ class TestMinutePanel(unittest.TestCase):
                 else:
                     self.assertIn(want, err or "", imp)
 
+    def test_variant_rules_pass_the_allowlist_and_misspelled_keys_are_refused(self):
+        # 2026-12-26: a coder retyped premarket_ as premaster_ in one variant key; score_rule.variant_keys would have
+        # dropped it without a word. And the old check refused every variant file (RULES had to be exactly one key).
+        from apply_allowlist import check_rule, rule_keys_error
+        n = "premarket_x"
+        self.assertIsNone(rule_keys_error([n, n + "__5m_rsi", n + "__1m_macd"], n, variants=2))
+        self.assertIn("misspelled", rule_keys_error([n, "premaster_x__1m_macd"], n, variants=2))
+        self.assertIn("copy the name", rule_keys_error(["premaster_x"], n, variants=0))
+        self.assertIn("the card lists 1", rule_keys_error([n, n + "__a", n + "__b"], n, variants=1))
+        self.assertIn("no Variants field", rule_keys_error([n, n + "__a"], n, variants=0))
+        self.assertIn("not", rule_keys_error([n, n + "__Bad-Label"], n, variants=2))
+        self.assertIn("twice", rule_keys_error([n, n + "__a", n + "__a"], n, variants=2))
+        with tempfile.TemporaryDirectory() as box, tempfile.TemporaryDirectory() as repo:
+            os.makedirs(os.path.join(box, "backtests", "agent_rules"))
+            os.makedirs(os.path.join(repo, "ideas"))
+            with open(os.path.join(repo, "ideas", f"{n}.md"), "w") as f:
+                f.write(f"# Idea card\n- **Rule name:** {n}\n- **Variants:** 5m RSI only; 1m MACD only\n")
+            with open(os.path.join(box, "backtests", "agent_rules", f"{n}.py"), "w") as f:
+                f.write(f"def r(d, k=1):\n    return d['close'] * 0\n"
+                        f"RULES = {{'{n}': r, '{n}__5m_rsi': r, '{n}__1m_macd': r}}\n")
+            self.assertIsNone(check_rule(f"backtests/agent_rules/{n}.py", box, repo, n))
+        import desk_manager as D
+        note = D.variants_note(n, "5m RSI only; 1m MACD only")
+        self.assertIn(f"END THE FILE WITH  RULES = {{\"{n}\": rule_{n}, \"{n}__<label>\"", note)
+        self.assertIn("never retype it", note)
+        self.assertIn("MISSPELLED", note)
+
     def test_ensembles_keep_their_work_scripts_but_not_data(self):
         from apply_allowlist import check_ensemble_file
         with tempfile.TemporaryDirectory() as box, tempfile.TemporaryDirectory() as repo:

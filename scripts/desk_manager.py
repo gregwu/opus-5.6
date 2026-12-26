@@ -656,7 +656,13 @@ def variants_note(name, variants):
     return (f"\nThe card fixes VARIANTS (a sweep): {variants}\nWrite ONE function per variant in the same file (share code"
             f" through a helper with parameters) and list them all in RULES: the card's base rule under \"{name}\", each"
             f" variant under \"{name}__<short_label>\" (lowercase letters, digits, _), at most {MAX_VARIANTS} keys in all,"
-            f" exactly the variants the card lists, no others. The desk scores every key as its own trial.")
+            f" exactly the variants the card lists, no others. The desk scores every key as its own trial.\n"
+            f"So END THE FILE WITH  RULES = {{\"{name}\": rule_{name}, \"{name}__<label>\": ..., ...}}  (this replaces the"
+            f" one-key RULES above). The name is exactly {name}: copy it from this task, never retype it; a key with"
+            f" another spelling is refused. Check the keys before you finish: python -c \"import sys; sys.path.insert(0,'.');"
+            f" import importlib.util as u; s=u.spec_from_file_location('r','backtests/agent_rules/{name}.py');"
+            f" m=u.module_from_spec(s); s.loader.exec_module(m); bad=[k for k in m.RULES if k!='{name}' and not"
+            f" k.startswith('{name}__')]; print(len(m.RULES), 'keys', 'MISSPELLED: ' + str(bad) if bad else 'all named right')\"")
 
 
 def never_fired(res, mode):
