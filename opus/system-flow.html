@@ -34,6 +34,20 @@
   .legend span::before { content: ""; display: inline-block; width: 26px; height: 0; border-top: 2px solid #8b949e; vertical-align: middle; margin-right: 6px; }
   .legend span.fb::before { border-top: 2px dashed #a371f7; }
   .legend span.lock::before { border: 0; content: "🔒"; width: auto; }
+  /* live status: boxes working right now (fed by the status page's Running now section) */
+  #live { font-size: 13px; color: var(--muted); margin: 0 0 10px; min-height: 1.4em; }
+  #live b { color: #3fb950; }
+  #live.stale b { color: #d29922; }
+  #live ul { margin: 2px 0 0 18px; padding: 0; }
+  .node.live rect { stroke: #3fb950; stroke-width: 2.6; animation: pulse 2s ease-in-out infinite; }
+  .node.live.stale rect { stroke: #d29922; animation: none; }
+  @keyframes pulse { 0%, 100% { filter: drop-shadow(0 0 2px rgba(63,185,80,.4)); } 50% { filter: drop-shadow(0 0 9px rgba(63,185,80,.9)); } }
+  @media (prefers-reduced-motion: reduce) { .node.live rect { animation: none; filter: drop-shadow(0 0 6px rgba(63,185,80,.7)); } }
+  .node .tag { font-size: 10px; font-weight: 700; fill: #3fb950; display: none; }
+  .node.live .tag { display: block; }
+  .node.live.stale .tag { fill: #d29922; }
+  #tip .livetip { margin-top: 8px; padding-top: 6px; border-top: 1px solid #484f58; }
+  #tip .livetip b { color: #3fb950; font-size: 13px; }
 </style>
 </head>
 <body>
@@ -45,6 +59,7 @@
   <span class="lock">only the human may edit</span>
   <a href="status" target="_top">→ live status page</a>
 </div>
+<div id="live" aria-live="polite">Live status: loading…</div>
 
 <svg id="flow" viewBox="0 0 1280 1165" role="img" aria-label="Desk system flow diagram">
   <defs>
@@ -320,6 +335,50 @@ function highlight(id) {
   });
   for (const k in nodeEls) nodeEls[k].g.classList.add(linked.has(k) ? "on" : "dim");
 }
+
+// live status: every 20 s read the status page (same origin: /rustish/desk/status) and light the working boxes
+const liveEl = document.getElementById("live");
+const liveTip = {};
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+for (const id in nodeEls) {
+  const { g, n } = nodeEls[id];
+  const t = el("text", { class: "tag", x: n.x + n.w - 4, y: n.y - 4, "text-anchor": "end" }, g); t.textContent = "● live";
+}
+show = function (n, x, y) {
+  const lines = liveTip[n.id];
+  tip.innerHTML = n.tip + (lines ? `<div class="livetip"><b>● Live now</b><ul>${lines.map(l => `<li>${esc(l)}</li>`).join("")}</ul></div>` : "");
+  tip.classList.add("show"); place(x, y);
+};
+function applyLive(j) {
+  const age = (Date.now() - Date.parse(j.updated)) / 60000;
+  const stale = !(age < 5);
+  for (const k in liveTip) delete liveTip[k];
+  for (const id in nodeEls) {
+    const on = !!(j.nodes && j.nodes[id]);
+    nodeEls[id].g.classList.toggle("live", on);
+    nodeEls[id].g.classList.toggle("stale", on && stale);
+    if (on) liveTip[id] = j.nodes[id];
+  }
+  const jobs = [...new Set([...(j.nodes.slots || []), ...(j.nodes.manager || []), ...(j.nodes.dexport || [])])];
+  const when = new Date(j.updated).toISOString().slice(11, 16) + " UTC";
+  liveEl.classList.toggle("stale", stale);
+  liveEl.innerHTML = (stale ? `<b>● Live status is stale</b> (last update ${when}, ${Math.round(age)} min ago: is the desk manager running?)`
+                            : `<b>● Live</b> (${when}): ${esc(j.summary)}`) + (jobs.length ? `<ul>${jobs.map(l => `<li>${esc(l)}</li>`).join("")}</ul>` : "");
+}
+async function pollLive() {
+  try {
+    const r = await fetch("status", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const doc = new DOMParser().parseFromString(await r.text(), "text/html");
+    const feed = doc.getElementById("live-json");
+    if (!feed) throw new Error("no feed");
+    applyLive(JSON.parse(feed.textContent));
+  } catch (e) {
+    liveEl.textContent = "Live status: not available here. Open this chart at /rustish/desk/flow, where the status page feeds it.";
+  }
+}
+pollLive();
+setInterval(pollLive, 20000);
 </script>
 </body>
 </html>

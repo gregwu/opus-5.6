@@ -100,8 +100,10 @@ DATASETS = {
     "soxl_rth": "data/SOXL_1h_rth.csv",
     "soxl_30m": "data/SOXL_30m_rth.csv",
     "soxl_daily": "data/SOXL_SOXX_1d.csv",
+    "minute": "data/minute_sip",
 }
 PANEL = "data/sp500_daily.csv"
+MINUTE = "data/minute_sip"   # a FOLDER of <TICKER>_1m.csv (practice, ends before the exam); exam twin: data/minute
 COLUMNS = {
     PANEL: "S&P 500 daily panel (rule gets wide frames, see below)",
     "data/ETHUSDT_1h_funding.csv": "time (index), open, high, low, close, volume, funding (hourly bars, ETHUSDT)",
@@ -111,6 +113,9 @@ COLUMNS = {
                              " hours 09:30-16:00 ET, 13 a day, from 2022-03; resample them for 1h/2h/4h, a day's last"
                              " close is its daily close)",
     "data/SOXL_SOXX_1d.csv": "date (index), close, open, soxx (daily SOXL bars; soxx = SOXX close; NO volume)",
+    MINUTE: "1-minute bars of 20 tickers (folder: one <TICKER>_1m.csv each, timestamp (index, UTC bar START), open, high,"
+            " low, close, volume; pre-market from 04:00 ET; AAPL AMD AMZN AVGO GOOG GOOGL INTC IWM LITE META MRVL MSFT MU"
+            " NVDA QQQ SNDK SOXL SPCX SPY TSLA; mostly 2024-04..2026-10)",
 }
 _stop = False
 
@@ -206,6 +211,8 @@ def pick_data(text):
     t = (text or "").lower()
     if engine_spec(text):
         return ENGINE
+    if minute_panel(text):
+        return MINUTE   # 1-/5-minute bars across the 20 tickers (never the daily panel)
     if re.search(r"s&p ?500|sp500", t):
         return DATASETS["sp500"]
     if "needs new data" in t and not re.search(r"ethusdt|soxl", t):
@@ -219,6 +226,11 @@ def pick_data(text):
         hits = [h for h in hits if h[0] >= 0]
         return min(hits)[1] if hits else DATASETS["soxl_rth"]
     return None
+
+
+def minute_panel(text):
+    """A card that needs minute bars across many tickers (data/minute_sip, data/minute)."""
+    return bool(re.search(r"data/minute|(?<![\d.])[15][- ]?(m|min|minute)\b", (text or "").lower()))
 
 
 def engine_spec(text):
@@ -426,6 +438,7 @@ def sync_cards(st):
                              "exam_clean": not fields.get("Exam-clean", "yes").lower().startswith("no"),
                              "data_text": fields.get("Data that tests it", "")[:160],
                              "card": os.path.relpath(path, ROOT), "rule": fields.get("Rule (ONE sentence)", ""),
+                             "variants": fields.get("Variants", "")[:600],
                              "by": DA.by_of(st, name)}
         if data == ENGINE:   # nothing to code: rustish's simulator runs the frozen spec as-is
             st["ideas"][name].update(stage="coded", spec=spec, universe=universe)
@@ -475,13 +488,21 @@ def run_agent(role, task, name, extra_env, allow_role=None, allow_args=(), agent
         os.remove(sbfile)
     errs = [l for l in (r.stderr or "").splitlines() if l.strip() and "Warning" not in l and not l.startswith("<stdin>")]
     tail = (r.stdout.strip().splitlines()[-1:] if r.stdout else []) + errs[-2:]
+    import contextlib, io, shutil
     if r.returncode != 0 or not sandbox:
-        return False, f"agent exit {r.returncode} {tail}"
-    import contextlib, io
+        # an ensemble turn that ran out of context may still have saved its note: the allowlist checks every file
+        # anyway, so take what passes. Code roles don't: a half-written rule file is not worth scoring.
+        salvaged = []
+        if sandbox and allow_role == "ensemble" and os.path.isdir(sandbox):
+            with contextlib.redirect_stdout(io.StringIO()):
+                salvaged, rejected = apply([sandbox, "--repo", ROOT, "--role", allow_role, "--name", name, *allow_args])
+            _tl.applied, _tl.rejected = list(salvaged), list(rejected)
+        if sandbox:
+            shutil.rmtree(sandbox, ignore_errors=True)
+        return False, f"agent exit {r.returncode} {tail}" + (f"; salvaged {salvaged}" if salvaged else "")
     with contextlib.redirect_stdout(io.StringIO()):
         applied, rejected = apply([sandbox, "--repo", ROOT, "--role", allow_role or role, "--name", name, *allow_args])
     _tl.applied, _tl.rejected = list(applied), list(rejected)
-    import shutil
     shutil.rmtree(sandbox, ignore_errors=True)   # the transcript (<sandbox>.log) stays; the 300 MB copy goes
     return bool(applied), f"applied {applied or 'nothing'}" + (f"; rejected {rejected}" if rejected else "")
 
@@ -534,36 +555,83 @@ def team_size():
     return max(1, sum(DA.parallel(r[m]["meta"]) for m in DA.code_agents(r)))
 
 
-def score(name, data, mode):
+def score(name, data, mode, key=None):
+    """Score backtests/agent_rules/<name>.py in the offline sandbox. Practice scores the card's rule AND its variants
+    (RULES keys <name>__<label>, a card's sweep): each one is its own trial; the result is the best by t, which must
+    beat the luck bar of the LAST of those trials. The exam scores one key only: the variant practice picked."""
     from backtests import trials as T
+    from backtests.run import luck_bar
     trials = T.count() + 1
     cmd = ["docker", "run", "--rm", "--network=none", "--memory=4g", "--cpus=2", "--user", f"{os.getuid()}:{os.getgid()}",
            # only what scoring needs: never the repo root (it holds .env), never the network
            "-v", f"{ROOT}/backtests:/desk/backtests:ro", "-v", f"{ROOT}/scripts/score_rule.py:/desk/scripts/score_rule.py:ro",
            "-v", f"{os.path.join(ROOT, data)}:/desk/{data}:ro", "-w", "/desk",
-           *(["-v", f"{ROOT}/data/sp500_members.csv:/desk/data/sp500_members.csv:ro"] if data == PANEL else []), "-e", "PYTHONDONTWRITEBYTECODE=1", IMAGE,
-           "python", "scripts/score_rule.py", f"backtests/agent_rules/{name}.py", name, data, mode, str(trials), "--exam", EXAM]
+           *(["-v", f"{ROOT}/data/sp500_members.csv:/desk/data/sp500_members.csv:ro"] if data == PANEL else []),
+           *(["-v", f"{ROOT}/data/minute:/desk/data/minute:ro"] if data == MINUTE else []), "-e", "PYTHONDONTWRITEBYTECODE=1", IMAGE,
+           "python", "scripts/score_rule.py", f"backtests/agent_rules/{name}.py", key or name, data, mode, str(trials),
+           "--exam", EXAM, *(["--variants"] if mode == "practice" else [])]
     try:
         with released():
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=SCORE_TIMEOUT)
-        res = json.loads(r.stdout.strip().splitlines()[-1])
-        res["trials"] = trials
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=SCORE_TIMEOUT * (3 if data == MINUTE else 1) * (2 if mode == "practice" else 1))
+        runs = [json.loads(x) for x in r.stdout.strip().splitlines() if x.startswith("{")]
+        if not runs:
+            raise ValueError(f"no result (stderr: {r.stderr.strip()[-200:]})")
     except Exception as e:
         return None, f"scoring failed: {type(e).__name__}: {e}"
-    if res.get("error"):
-        note = f"MANAGER {mode} on {data}: error {res['error']}"
-    elif res.get("peeks"):
-        note = f"MANAGER {mode} on {data}: REJECT, the signal changes when future rows are removed (peeks)"
-    else:
-        note = f"MANAGER {mode} on {data}: {mode} trades={res['trades']} t={res['t']:.2f} bar={res['bar']:.2f}"
-        if "t_excess" in res:
-            note += f" excess t={res['t_excess']:.2f} vs equal-weight S&P 500 (survivor-biased universe; trades = entries)"
-    if never_fired(res, mode):
+    notes = []
+    for k, res in enumerate(runs):
+        res["trials"] = trials + k
+        res.setdefault("key", key or name)
+        notes.append(score_note(res, data, mode))
+    if all(never_fired(res, mode) for res in runs):
+        res = runs[0]
         res["trials"] = trials - 1   # nothing was measured, so no trial is logged and the luck bar doesn't move
-        return res, note + ": the rule never fired on this data, not a trial (parked: its trigger needs other data)"
-    verdict = "PASS" if res.get("pass") else "REJECT"
-    T.add(f"{name} ({'exam' if mode == 'exam' else 'practice'}, desk manager)", by="manager", verdict=verdict, notes=note)
-    return res, note
+        return res, notes[0] + ": the rule never fired on this data, not a trial (parked: its trigger needs other data)"
+    for res, note in zip(runs, notes):
+        label = res["key"] if res["key"] != name else name
+        T.add(f"{label} ({'exam' if mode == 'exam' else 'practice'}, desk manager)", by="manager",
+              verdict="PASS" if res.get("pass") else "REJECT", notes=note)
+    if len(runs) == 1:
+        return runs[0], notes[0]
+    ok = [x for x in runs if not x.get("error") and not x.get("peeks")]
+    best = dict(max(ok, key=lambda x: x.get("t", 0.0)) if ok else runs[0])
+    last = trials + len(runs) - 1
+    best["bar"] = max(best.get("bar", 0.0), 3.0, luck_bar(last))
+    best["pass"] = bool(best.get("pass") and best.get("t", 0.0) > best["bar"])
+    best["variants"] = [{"key": x["key"], "trades": x.get("trades", 0), "t": round(x.get("t", 0.0), 2),
+                         "pass": bool(x.get("pass")), "error": x.get("error", ""), "peeks": bool(x.get("peeks"))} for x in runs]
+    note = (f"MANAGER {mode} on {data}: {len(runs)} variants (trials {trials}-{last}); best {best['key']}:"
+            f" trades={best.get('trades', 0)} t={best.get('t', 0.0):.2f} bar={best['bar']:.2f} at the last trial -> "
+            f"{'PASS' if best['pass'] else 'REJECT'}; all t: " + ", ".join(f"{v['key'].split('__')[-1]}={v['t']}" for v in best["variants"]))
+    return best, note
+
+
+def score_note(res, data, mode):
+    if res.get("error"):
+        return f"MANAGER {mode} on {data}: error {res['error']}"
+    if res.get("peeks"):
+        return f"MANAGER {mode} on {data}: REJECT, the signal changes when future rows are removed (peeks)"
+    note = f"MANAGER {mode} on {data}: {mode} trades={res['trades']} t={res['t']:.2f} bar={res['bar']:.2f}"
+    if "t_daily" in res:
+        note += (f" daily t={res['t_daily']:.2f} win={res.get('win', 0):.0%} mean net={res.get('mean_net', 0):+.3%}"
+                 f" days={res.get('days', 0)} symbols={res.get('symbols', 0)} (1m bars, 20 tickers)")
+    if "t_excess" in res:
+        note += f" excess t={res['t_excess']:.2f} vs equal-weight S&P 500 (survivor-biased universe; trades = entries)"
+    return note
+
+
+MAX_VARIANTS = 12
+
+
+def variants_note(name, variants):
+    """The Quant's extra instructions for a card with a 'Variants' field (its sweep, fixed before any score)."""
+    if not (variants or "").strip():
+        return ""
+    return (f"\nThe card fixes VARIANTS (a sweep): {variants}\nWrite ONE function per variant in the same file (share code"
+            f" through a helper with parameters) and list them all in RULES: the card's base rule under \"{name}\", each"
+            f" variant under \"{name}__<short_label>\" (lowercase letters, digits, _), at most {MAX_VARIANTS} keys in all,"
+            f" exactly the variants the card lists, no others. The desk scores every key as its own trial.")
 
 
 def never_fired(res, mode):
@@ -726,7 +794,31 @@ def step(st, action, name):
         rule_file = os.path.join(ROOT, i["spec"])
     if action == "quant":
         i["tries"] += 1
-        if i["data"] == PANEL:
+        if i["data"] == MINUTE:
+            task = (f"Implement the idea card {i['card']} as ONE new file backtests/agent_rules/{name}.py.\n"
+                    f"Rule: {i['rule']}\nRead the card's Caveats: they define every indicator, window and time.\n"
+                    f"Data: {COLUMNS[MINUTE]}. Your function does NOT read files: the desk calls it once per ticker,\n"
+                    f"  def rule_{name}(d):   d = ONE ticker's 1-minute bars (index: bar START, UTC, naive; columns open,"
+                    f" high, low, close, volume; gaps where nothing traded).\n"
+                    f"Return a Series indexed like d: 1 = long, 0 = flat, -1 = short, decided at the CLOSE of each 1m bar"
+                    f" using only bars up to it. The desk buys at the NEXT bar's open, sells at the open of the bar after the"
+                    f" position goes back to 0, and charges 0.1% per side. An exit 'at 13:00 PT' is position 0 from the bar"
+                    f" closing at 13:00 PT.\n"
+                    f"Use the desk's helpers (they keep the future out): from backtests.minute_tools import bars, to_minutes,"
+                    f" pt_minutes, et_minutes, pt_date, daily.  bars(d, 5) = complete 5-minute bars, each on the 1m bar that closes"
+                    f" it; to_minutes(x, d) puts a 5m series back on d's index; pt_minutes(d.index) = Pacific minutes after"
+                    f" midnight at each bar's close (06:30 PT = 390); pt_date(d.index) = its Pacific date; bars(d, 60) / bars(d, 240) = 1h / 4h bars; daily(d) = regular-session daily"
+                    f" bars, each on the 15:59 ET minute that completes it. Never resample"
+                    f" yourself (a 5m bar labelled at its start holds 4 minutes of the future).\n"
+                    f"Otherwise only import numpy, pandas and math. No file reading, no shift(-k), no centered windows, no"
+                    f" statistics over the whole series. Keep it fast (one ticker is ~450k bars): vectorize, no Python loop over"
+                    f" every bar unless it is simple. End the file with  RULES = {{\"{name}\": rule_{name}}}.\n"
+                    f"Check it runs: python -c \"import sys; sys.path.insert(0,'.'); import pandas as pd, importlib.util as u;"
+                    f" s=u.spec_from_file_location('r','backtests/agent_rules/{name}.py'); m=u.module_from_spec(s);"
+                    f" s.loader.exec_module(m); d=pd.read_csv('{MINUTE}/SPY_1m.csv', index_col=0, parse_dates=True);"
+                    f" x=m.RULES['{name}'](d); print(len(x), (x.diff().abs()>0).sum())\"\n"
+                    f"Do NOT score it, do NOT log trials, do NOT edit any other file: the desk manager scores it.")
+        elif i["data"] == PANEL:
             task = (f"Implement the idea card {i['card']} as ONE new file backtests/agent_rules/{name}.py.\n"
                     f"Rule: {i['rule']}\nRead the card's Caveats: they define every indicator name.\n"
                     f"Data: {PANEL} (long format: date, ticker, open, high, low, close, volume; it stops before {EXAM} here)."
@@ -757,6 +849,7 @@ def step(st, action, name):
                 f" m=u.module_from_spec(s); s.loader.exec_module(m); d=pd.read_csv('{i['data']}', index_col=0, parse_dates=True);"
                 f" x=m.RULES['{name}'](d); print(len(x), x.abs().sum())\"\n"
                 f"Do NOT score it, do NOT log trials, do NOT edit any other file: the desk manager scores it.")
+        task += variants_note(name, i.get("variants", ""))
         import desk_agents as DA
         slots = getattr(_tl, "slots", None) or [getattr(_tl, "slot", 0)]
         team = code_team(i["tries"], len(slots))
@@ -858,7 +951,7 @@ def step(st, action, name):
                 f"1. Does the code do what the card's rule says? 2. Can any line see the future (shift(-k), centered or"
                 f" full-series statistics, index tricks, fills from later rows)? 3. Is the result plausible, or an artifact"
                 f" (few bars doing all the work, a column misread)? Re-run it yourself on {i['data']} (it stops before {EXAM}):"
-                f" python scripts/score_rule.py backtests/agent_rules/{name}.py {name} {i['data']} practice {p.get('trials', 1)}\n"
+                f" python scripts/score_rule.py backtests/agent_rules/{name}.py {p.get('key', name)} {i['data']} practice {p.get('trials', 1)}\n"
                 f"You MUST run that re-score command in the terminal: the desk reads your tool calls and ignores a"
                 f" verdict from a run that didn't run it and get its output.\n"
                 f"Write ONE new file reviews/{name}.md with your findings, citing file and line, and END it with exactly"
@@ -896,7 +989,7 @@ def step(st, action, name):
             i["stage"] = "changed_after_review"
             event(st, name, "rule file changed after practice/review: no exam")
         else:
-            res, note = score_engine(name, i, "exam") if i["data"] == ENGINE else score(name, i["data"], "exam")
+            res, note = score_engine(name, i, "exam") if i["data"] == ENGINE else score(name, i["data"], "exam", key=(i.get("practice") or {}).get("key"))
             i["exam"] = res or {"error": note}
             i["stage"] = "CANDIDATE" if res and res["pass"] else "exam_reject"
             event(st, name, f"{note} -> {i['stage']}" + (" (Skeptic review, then YOU decide on the playbook)"
@@ -1306,6 +1399,7 @@ You are one of its ideas agents. Every idea tested so far was REJECTED.{copy_not
    - **Data that tests it:** EXACTLY one of: {datasets}
    - **Sources:** the URLs you read, and/or {note}
    - **Caveats:**
+   - **Variants:** optional, a sweep fixed NOW: up to 11 other settings of the same rule, ';'-separated (e.g. 5m bars instead of 1m; MACD 5/34/5). Each one is scored as one more trial, and only the best goes on.
    - **Trial #:** not tested
    - **Practice:** not tested
    - **Exam (after 2026-11-01):** not tested

@@ -1,9 +1,9 @@
 ---
 name: letf_close
 owner: greg
-status: open
+status: closed
 lead: analyst
-runs_per_day: 2
+runs_per_day: 4
 total_runs: 20
 stop_after_rejects: 3
 ---

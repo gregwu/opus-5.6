@@ -6,7 +6,7 @@
 ensembles/<name>/
     brief.md       YOURS (agents never write it): frontmatter + the brief.
                      name, owner (greg | coordinator), status (proposed | open | paused | closed), lead (an ideas
-                     agent in agents/), runs_per_day (1-4), total_runs (1-100), stop_after_rejects (1-10)
+                     agent in agents/), runs_per_day (1-8), total_runs (1-100), stop_after_rejects (1-10)
     memory.md      what the ensemble learned: its lead may only APPEND (<= 15 lines a turn); private to the ensemble
     notes/         one new note per turn: what it measured and how
     history/       old memory files (a summary replaces memory.md only when it is near its cap)
@@ -32,7 +32,7 @@ MAX_SUMMARY = 8_000
 MAX_MEMORY_LINES = 15
 MAX_CARDS = 2
 PIPELINE = ("new", "coded", "practice_pass", "accepted", "repair")
-BOUNDS = {"runs_per_day": (1, 4), "total_runs": (1, 100), "stop_after_rejects": (1, 10)}
+BOUNDS = {"runs_per_day": (1, 8), "total_runs": (1, 100), "stop_after_rejects": (1, 10)}
 MAX_ENSEMBLES = 8            # brief folders in all, the human's included
 COORDINATOR = "coordinator"
 BRIEF_FILE = re.compile(r"^ensembles/([a-z][a-z0-9_]{1,30})/brief\.md$")
@@ -237,7 +237,9 @@ THE DESK'S PASS BAR (a card below it is a wasted trial):
 HAND BACK ONLY THESE FILES (the desk drops anything else):
 1. FIRST, by your 8th step, save {note}: what you measured, the exact commands, the numbers they printed, both halves of
    the practice period (2024-04-01..2025-06-30 and 2025-07-01..2026-10-31). Save it early and add to it as you go:
-   a run that ends without the note hands back nothing.
+   a run that ends without the note hands back nothing. YOUR CONTEXT IS SMALL and the run ends without warning when it
+   fills: append each measurement's numbers to the note right after you get them, write your memory lines (2.) as
+   soon as you have a finding, and print summaries only (a few rows per table, never whole frames or long logs).
 2. Append to ensembles/{name}/memory.md at most {MAX_MEMORY_LINES} lines: lasting lessons for your next turns (what was
    measured and what failed, with numbers), not plans or chat.{' Your memory is near its cap: ALSO save ensembles/' + name + '/memory_summary.md (at most 8000 bytes), the whole memory condensed; it replaces memory.md.' if near_cap else ''}
 3. At most {MAX_CARDS} NEW idea cards, ideas/<rule_name>.md, only for patterns that held in BOTH halves after 0.2%
@@ -251,6 +253,7 @@ HAND BACK ONLY THESE FILES (the desk drops anything else):
    - **Data that tests it:** EXACTLY one of: {datasets} (or 'needs new data: <what>' if the brief says so)
    - **Sources:** the URLs you read, and/or {note}
    - **Caveats:**
+   - **Variants:** optional, a sweep fixed NOW: up to 11 other settings of the same rule, ';'-separated (e.g. 5m bars instead of 1m; MACD 5/34/5). Each one is scored as one more trial, and only the best goes on.
    - **Trial #:** not tested
    - **Practice:** not tested
    - **Exam (after 2026-11-01):** not tested

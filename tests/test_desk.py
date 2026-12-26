@@ -1467,6 +1467,14 @@ class TestEngineIdeas(unittest.TestCase):
         self.assertEqual(st["ideas"]["y"]["stage"], "practice_reject")     # already current
         self.assertEqual(st["ideas"]["z"]["stage"], "exam_reject")         # took its exam: never again
 
+    def test_minute_bar_cards_go_to_the_minute_panel_not_daily_data(self):
+        import desk_manager as M
+        for t in ("S&P 500 stocks on 1m bars", "the 20 tickers in data/minute_sip, 5-minute bars", "data/minute/AAPL_1m.csv"):
+            self.assertEqual(M.pick_data(t), M.MINUTE, t)
+        self.assertEqual(M.pick_data("S&P 500 daily panel"), "data/sp500_daily.csv")
+        self.assertEqual(M.pick_data("SOXL regular-hours 30-minute bars"), "data/SOXL_30m_rth.csv")
+        self.assertEqual(M.pick_data("SOXL 15-minute bars"), "data/SOXL_1h_rth.csv")
+
     def test_never_fired_is_parked_not_a_trial(self):
         import desk_manager as M
         self.assertTrue(M.never_fired({"trades": 0, "t": 0.0}, "practice"))
@@ -1981,6 +1989,196 @@ class TestEnsemblesChart(unittest.TestCase):
         self.assertIn('class="ring"', html_)                             # a card past practice
         self.assertIn("<td>ens_a</td><td>librarian</td><td class=n>2</td>", html_)
         self.assertNotIn("<script", html_); self.assertNotIn("://", html_)        # no CDN, nothing loaded
+
+
+class TestStatusTips(unittest.TestCase):
+    def test_practice_and_exam_t_headers_have_tooltips(self):
+        import status_page as SP
+        h = SP.table(["Rule", "Practice t", "Exam t", "Best practice t"], [])
+        self.assertEqual(h.count("class=tip"), 3)
+        self.assertIn("ONLY on exam data (after 2026-11-01)", h)
+        self.assertIn("max(3, the luck bar", h)
+        self.assertIn("<th>Rule</th>", h)                                  # other headers unchanged
+
+
+class TestPremarketDivSweep(unittest.TestCase):
+    """backtests/premarket_div_sweep.py: rustish's divergence port and the Pacific-time windows."""
+
+    def setUp(self):
+        from backtests import premarket_div_sweep as PD
+        self.PD = PD
+
+    def test_bull_divergence_matches_rustish_rules(self):
+        low = np.array([10, 9, 8, 7, 6, 5, 6, 7, 8, 9, 10, 9, 8, 7, 6, 4, 6, 7], float)
+        osc = np.where(np.arange(len(low)) == 15, 2.0, 1.0)     # second low lower, oscillator higher
+        osc[5] = 1.0
+        self.assertEqual(self.PD.bull_divergences(low, osc), [(15, 5)])
+        self.assertEqual(self.PD.bull_divergences(low, -osc), [])  # oscillator lower too: no divergence
+        self.assertEqual(self.PD.bull_divergences(low[:16], osc[:16]), [])  # confirm bar not there yet
+
+    def test_entries_only_in_the_window_and_next_bar_open(self):
+        idx = pd.date_range("2025-06-02 08:00", "2025-06-02 20:00", freq="1min")  # 01:00-13:00 PDT
+        rng = np.random.default_rng(0)
+        c = 100 + np.cumsum(rng.normal(0, 0.05, len(idx)))
+        d = pd.DataFrame({"open": c, "high": c + 0.02, "low": c - 0.02, "close": c, "volume": 1.0}, index=idx)
+        seen = 0
+        for tf in (1, 5):
+            for tr in self.PD.trades(d, tf, (12, 26, 9), "either"):
+                seen += 1
+                close_pt = (pd.Timestamp(tr["signal_at"]) + pd.Timedelta(minutes=tf)).tz_localize("UTC").tz_convert("America/Los_Angeles")
+                self.assertTrue(6 * 60 <= close_pt.hour * 60 + close_pt.minute <= 9 * 60)
+                self.assertEqual(pd.Timestamp(tr["entry_at"]), pd.Timestamp(tr["signal_at"]) + pd.Timedelta(minutes=tf))
+                self.assertAlmostEqual(tr["net"], tr["gross"] - 0.002)
+        self.assertGreater(seen, 0)                                         # the checks above did run
+
+    def test_grid_is_the_eighteen_preregistered_cells(self):
+        self.assertEqual(len(self.PD.GRID), 18)
+        self.assertEqual({g[0] for g in self.PD.GRID}, {1, 5})
+        self.assertEqual({g[2] for g in self.PD.GRID}, {"rsi", "macd", "either"})
+
+
+class TestMinutePanel(unittest.TestCase):
+    """scripts/score_rule.py minute panels, backtests/minute_tools.py, and card variants."""
+
+    def setUp(self):
+        import score_rule as SR
+        from backtests import minute_tools as MT
+        self.SR, self.MT = SR, MT
+        idx = pd.date_range("2025-06-02 08:00", periods=60, freq="1min")
+        c = np.arange(60, dtype=float) + 100
+        self.d = pd.DataFrame({"open": c - 0.5, "high": c + 1, "low": c - 1, "close": c, "volume": 1.0}, index=idx)
+
+    def test_trades_fill_at_next_open_and_charge_costs(self):
+        pos = pd.Series(0.0, index=self.d.index)
+        pos.iloc[10:20] = 1          # decided at the close of bar 10 -> in at bar 11's open, out at bar 21's open
+        pos.iloc[30:35] = -1
+        tr = self.SR.minute_trades(self.d, pos)
+        self.assertEqual(len(tr), 2)
+        o = self.d["open"].values
+        self.assertEqual(tr[0]["entry_at"], self.d.index[11])
+        self.assertAlmostEqual(tr[0]["gross"], o[21] / o[11] - 1)
+        self.assertAlmostEqual(tr[0]["net"], tr[0]["gross"] - 0.002)
+        self.assertAlmostEqual(tr[1]["gross"], -(o[36] / o[31] - 1))       # a short
+
+    def test_flip_long_to_short_is_two_trades(self):
+        pos = pd.Series(0.0, index=self.d.index)
+        pos.iloc[5:10], pos.iloc[10:15] = 1, -1
+        self.assertEqual(len(self.SR.minute_trades(self.d, pos)), 2)
+
+    def test_peek_check_catches_a_rule_that_reads_ahead(self):
+        idx = pd.date_range("2025-06-02 08:00", periods=3000, freq="1min")
+        c = 100 + np.cumsum(np.random.default_rng(1).normal(0, 0.1, len(idx)))
+        d = pd.DataFrame({"open": c, "high": c, "low": c, "close": c, "volume": 1.0}, index=idx)
+        honest = lambda x: (x["close"] > x["close"].rolling(20).mean()).astype(float)   # noqa: E731
+        cheat = lambda x: (x["close"].shift(-1) > x["close"]).astype(float)             # noqa: E731
+        late5 = lambda x: self.MT.to_minutes((self.MT.bars(x, 5)["close"].diff() > 0).astype(float), x)  # noqa: E731
+        self.assertFalse(self.SR.minute_peeks(honest, {"A": d}))
+        self.assertFalse(self.SR.minute_peeks(late5, {"A": d}))                 # the desk's 5m helper is safe
+        self.assertTrue(self.SR.minute_peeks(cheat, {"A": d}))
+
+    def test_five_minute_bars_appear_only_when_complete(self):
+        b = self.MT.bars(self.d, 5)
+        self.assertEqual(b.index[0], self.d.index[4])                           # 08:00-08:05 shows at 08:04
+        self.assertEqual(b["close"].iloc[0], self.d["close"].iloc[4])
+        self.assertEqual(len(self.MT.bars(self.d.iloc[:7], 5)), 1)              # 08:05-08:07 still filling
+        self.assertEqual(self.MT.pt_minutes(self.d.index).iloc[0], 61)          # 08:00 UTC bar closes 01:01 PDT
+
+    def test_variant_keys_are_the_card_and_its_sweep_only(self):
+        rules = {"r": 1, "r__5m": 2, "r__rsi": 3, "other": 4, "rx": 5}
+        self.assertEqual(self.SR.variant_keys(rules, "r"), ["r", "r__5m", "r__rsi"])
+
+    def test_variants_note_only_for_cards_with_variants(self):
+        import desk_manager as M
+        self.assertEqual(M.variants_note("r", ""), "")
+        self.assertIn("r__<short_label>", M.variants_note("r", "5m bars; MACD 5/34/5"))
+
+    def test_manager_logs_every_variant_and_keeps_the_best_at_the_last_bar(self):
+        import desk_manager as M
+        from unittest import mock
+        from backtests import trials as T
+        lines = [{"key": "r", "trades": 300, "t": 1.0, "bar": 3.0, "pass": False, "peeks": False, "error": ""},
+                 {"key": "r__a", "trades": 300, "t": 3.05, "t_daily": 2.5, "bar": 3.0, "pass": True, "peeks": False, "error": ""},
+                 {"key": "r__b", "trades": 0, "t": 0.0, "bar": 3.0, "pass": False, "peeks": True, "error": ""}]
+        out = mock.Mock(stdout="\n".join(json.dumps(x) for x in lines), stderr="")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(T, "FILE", os.path.join(tmp, "t.csv")), \
+                mock.patch.object(M.subprocess, "run", return_value=out) as run:
+            for k in range(600):                       # 600 trials before: luck bar at trial 603 is 3.11 > 3.05
+                T.add(f"old {k}")
+            res, note = M.score("r", M.MINUTE, "practice")
+            self.assertEqual(T.count(), 603)           # all three variants logged
+            self.assertIn("--variants", run.call_args[0][0])
+            self.assertIn("data/minute:/desk/data/minute:ro", " ".join(run.call_args[0][0]))
+        self.assertEqual(res["key"], "r__a")
+        self.assertGreater(res["bar"], 3.05)
+        self.assertFalse(res["pass"])                  # passed at its own bar, not at the bar of the whole sweep
+        self.assertEqual(len(res["variants"]), 3)
+        self.assertIn("3 variants", note)
+
+    def test_failed_ensemble_turn_keeps_its_note_and_drops_the_sandbox(self):
+        import desk_manager as M
+        from unittest import mock
+        for role, kept in (("ensemble", True), ("quant", False)):
+            box = tempfile.mkdtemp()
+            def fake_run(cmd, env=None, **kw):
+                with open(env["LOCAL_AGENT_SANDBOX_FILE"], "w") as f:
+                    f.write(box)
+                return mock.Mock(returncode=1, stdout="Context length exceeded", stderr="")
+            with mock.patch.object(M.subprocess, "run", side_effect=fake_run), \
+                    mock.patch("apply_allowlist.main", return_value=(["ensembles/x/notes/n.md"], [])) as apply:
+                ok, msg = M.run_agent("analyst", "task", "x", {}, allow_role=role)
+            self.assertFalse(ok)
+            self.assertEqual(apply.called, kept, role)
+            self.assertEqual("salvaged" in msg, kept, role)
+            self.assertFalse(os.path.exists(box), role)                       # the 300 MB copy is gone either way
+
+    def test_scores_a_minute_folder_per_trade_with_daily_t(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sip = os.path.join(tmp, "minute_sip")
+            os.makedirs(sip)
+            idx = pd.date_range("2025-01-02 14:30", "2025-03-30 21:00", freq="1min")
+            idx = idx[(idx.hour >= 14) & (idx.hour < 21)]
+            c = 100 + np.cumsum(np.random.default_rng(2).normal(0, 0.05, len(idx)))
+            for sym in ("AAA", "BBB"):
+                pd.DataFrame({"open": c, "high": c, "low": c, "close": c, "volume": 1.0},
+                             index=pd.Index(idx, name="timestamp")).to_csv(os.path.join(sip, f"{sym}_1m.csv"))
+            rule = lambda x: (x["close"] > x["close"].rolling(30).mean()).astype(float)   # noqa: E731
+            r = self.SR.score_minutes(sip, rule, "practice", 5, "2026-11-01")
+            self.assertFalse(r["peeks"])
+            self.assertGreater(r["trades"], 100)
+            self.assertIn("t_daily", r)
+            self.assertLess(r["mean_net"], 0)                                   # random walk minus costs
+            self.assertFalse(r["pass"])
+
+
+class TestLiveFlow(unittest.TestCase):
+    """status_page.live_nodes / live_json: the feed opus/system-flow.html reads to light its working boxes."""
+
+    def test_jobs_light_their_boxes_and_every_id_is_a_chart_node(self):
+        now = dt.datetime(2026, 12, 26, 10, 0, tzinfo=dt.timezone.utc)
+        st = {"current": {"action": "practice", "name": "a", "since": "2026-12-26T09:59:00+00:00"},
+              "running": [{"action": "ensemble turn", "name": "premarket_movers", "slot": 1, "since": "2026-12-26T09:56:00+00:00"},
+                          {"action": "quant", "name": "b", "slot": 0, "since": "2026-12-26T09:56:00+00:00"}]}
+        n = SP.live_nodes(now, st, [(1, 60, "/x/desk_export --spec /desk/spec.json")], False)
+        for box in ("manager", "score", "ens", "analyst", "quant", "coder", "slots", "vllm", "dexport"):
+            self.assertIn(box, n)
+        self.assertNotIn("skeptic", n)
+        self.assertIn("premarket_movers", " ".join(n["ens"]))
+        chart = open(os.path.join(ROOT, "opus", "system-flow.html"), encoding="utf-8").read()
+        import re
+        ids = set(re.findall(r'N\("([a-z0-9_]+)"', chart))
+        used = set(SP.AGENT_BOXES) | {"manager", "dexport"} | {i for v in SP.LIVE_NODES.values() for i in v}
+        self.assertEqual(used - ids, set())                                   # no id the chart doesn't draw
+
+    def test_idle_desk_and_the_feed_in_the_running_section(self):
+        now = dt.datetime(2026, 12, 26, 10, 0, tzinfo=dt.timezone.utc)
+        h = SP.live_json(now, {"pace": {"busy": False, "next": "2026-12-26T10:10:00+00:00"}}, [], False)
+        data = json.loads(h.split(">", 1)[1].rsplit("</script>", 1)[0])
+        self.assertEqual(data["agents"], 0)
+        self.assertIn("idle", data["nodes"]["manager"][0])
+        self.assertIn('id="live-json"', SP.running_section(now))
+        chart = open(os.path.join(ROOT, "opus", "system-flow.html"), encoding="utf-8").read()
+        self.assertIn('fetch("status"', chart)                              # same origin as the status page
+
 
 if __name__ == "__main__":
     unittest.main()

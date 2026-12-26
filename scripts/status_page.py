@@ -312,6 +312,50 @@ LIVE_JS = ("<script>setInterval(async()=>{try{const r=await fetch(location.href.
            "const n=d.getElementById('running'),o=document.getElementById('running');if(n&&o)o.replaceWith(n)}catch(e){}},15000)</script>")
 
 
+# what the desk is doing -> boxes of opus/system-flow.html (its NODES ids), so the chart can light them up
+LIVE_NODES = {"quant": ["quant", "coder", "slots"], "repair": ["coder", "slots"], "skeptic": ["skeptic", "slots"],
+              "early review": ["skeptic", "services", "slots"], "director": ["director", "slots"],
+              "ensemble turn": ["ens", "analyst", "slots", "board"], "ideas agent": ["analyst", "slots"],
+              "scout": ["scout", "slots"], "practice": ["score", "trials"], "exam": ["examrun", "trials"]}
+AGENT_BOXES = ["sandbox", "hermes", "vllm", "allow"]   # every agent run goes through these
+
+
+def live_nodes(now, state, procs, filling):
+    """{node id: [lines]} for the flow chart: which boxes are working right now and on what. Pure."""
+    out = {}
+    add = lambda ids, line: [out.setdefault(i, []).append(line) for i in ids]   # noqa: E731
+    cur, pace = state.get("current"), state.get("pace")
+    if cur:
+        since = dt.datetime.fromisoformat(cur["since"])
+        what = f"{cur['action']} · {cur['name']} (since {since:%H:%M} UTC, {hm((now - since).total_seconds() / 60)})"
+        add(["manager"], "step: " + what)
+        add(LIVE_NODES.get(cur["action"], []), what)
+    elif pace:
+        add(["manager"], "busy: between steps" if pace.get("busy") else "idle: nothing to do right now")
+    for j in state.get("running") or []:
+        since = dt.datetime.fromisoformat(j["since"])
+        what = f"{j['action']} · {j['name']} on slot {j['slot']} (since {since:%H:%M} UTC, {hm((now - since).total_seconds() / 60)})"
+        add(LIVE_NODES.get(j["action"], ["slots"]) + AGENT_BOXES, what)
+    for pid, secs, args in procs:
+        if args.split()[0].endswith("/desk_export"):
+            spec = re.search(r"--spec \S*?([A-Za-z0-9_.-]+)\.json", args)
+            add(["dexport"], f"{'cache fill' if '--prefetch-only' in args else 'engine run'}"
+                             f" {spec.group(1) if spec else '?'} ({hm(secs / 60)})")
+    if filling:
+        add(["dexport"], "minute-cache fill running")
+    return out
+
+
+def live_json(now, state, procs, filling):
+    """The chart's feed, inside the Running now markers: refreshed with them every minute."""
+    nodes = live_nodes(now, state, procs, filling)
+    agents = len(state.get("running") or [])
+    data = {"updated": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "agents": agents, "nodes": nodes,
+            "summary": (f"{agents} agent run{'s' if agents != 1 else ''}" + (f", step: {state['current']['action']}"
+                        f" · {state['current']['name']}" if state.get("current") else "")) if nodes else "nothing running"}
+    return f'<script type="application/json" id="live-json">{json.dumps(data).replace("</", "<\\/")}</script>'
+
+
 def running_section(now):
     """The Running now section, between markers so splice_running() can swap it in place."""
     import subprocess
@@ -330,12 +374,13 @@ def running_section(now):
     fill_log = read(max(logs, key=lambda p: os.path.getmtime(os.path.join(ROOT, p)))) if logs else ""   # the fill running now
     lock = os.path.join(ROOT, "logs", "minute_cache_fill.lock")
     started = dt.datetime.fromtimestamp(os.path.getmtime(lock), UTC) if filling and os.path.exists(lock) else None
-    rn = running_now(now, json.loads(read("reports/manager_state.json") or "{}"), procs, filling, fill_log,
-                     typical_secs(read("logs/agent_runs.csv")), started)
+    state = json.loads(read("reports/manager_state.json") or "{}")
+    rn = running_now(now, state, procs, filling, fill_log, typical_secs(read("logs/agent_runs.csv")), started)
     body = (table(["What", "Detail", "Running for", "Estimated finish"], [[E(c) for c in r] for r in rn])
             if rn else "<p class=m>Nothing running.</p>")
     return (f"{RUN_START}<section id=running><h2>Running now</h2>"
-            f"<p class=m>Updated {now:%H:%M:%S} UTC · refreshes itself at every manager step and every minute</p>{body}</section>{RUN_END}")
+            f"<p class=m>Updated {now:%H:%M:%S} UTC · refreshes itself at every manager step and every minute</p>{body}"
+            f"{live_json(now, state, procs, filling)}</section>{RUN_END}")
 
 
 def splice_running(page, section):
@@ -416,8 +461,30 @@ def badge(s):
     return f'<span class="b" style="background:{color}">{E(s)}</span>'
 
 
+# Tooltips for column headers that need explaining. Plain text: shown by the browser on hover (title attribute).
+TIPS = {
+    "practice t": (
+        "Practice t: how sure we can be that the rule's average trade beats zero after costs, measured on PRACTICE data "
+        "(before 2026-11-01, the only data rules are designed on). t = average net return per trade / its spread x "
+        "square root of the number of trades; 0.1% is charged per side. About 2 can be luck; the desk needs t above the "
+        "pass bar = max(3, the luck bar, which rises with every idea tried), plus a daily t above 2 and at least 100 "
+        "trades. Passing practice only earns a Skeptic review and ONE exam run."),
+    "exam t": (
+        "Exam t: the same t, measured ONLY on exam data (after 2026-11-01), which no agent or rule ever saw while it "
+        "was being designed. Each rule gets exactly one exam run, by the desk manager, after the Skeptic accepts it; "
+        "the rule file's sha256 must match the reviewed one. A rule that passes practice but fails the exam was most "
+        "likely fitted to noise."),
+}
+TIPS["best practice t"] = TIPS["practice t"]
+TIPS["practice"] = TIPS["practice t"]
+TIPS["exam"] = TIPS["exam t"]
+
+
 def table(head, body):
-    h = "".join(f"<th>{E(c)}</th>" for c in head)
+    def th(c):
+        tip = TIPS.get(c.lower())
+        return f'<th><span class=tip title="{E(tip)}">{E(c)}</span></th>' if tip else f"<th>{E(c)}</th>"
+    h = "".join(th(c) for c in head)
     b = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in body)
     return f"<table><tr>{h}</tr>{b or '<tr><td colspan=99>none</td></tr>'}</table>"
 
@@ -654,6 +721,7 @@ def build(now):
            "color:#e6edf3;background:#0d0d0d}a{color:#58a6ff}h1,h2,h3{color:#f0f6fc}"
            "table{border-collapse:collapse;width:100%;margin:6px 0 14px}th,td{border-bottom:1px solid #30363d;"
            "padding:5px 8px;text-align:left;vertical-align:top}th{background:#161b22;color:#c9d1d9}"
+           ".tip{border-bottom:1px dotted #8b949e;cursor:help}"
            "code,pre{font-size:12px;color:#d2a8ff}pre{background:#161b22;color:#e6edf3;padding:10px;"
            "white-space:pre-wrap;border:1px solid #30363d;border-radius:6px}"
            ".rules>tbody>tr>td:nth-child(2){min-width:380px}.rules>tbody>tr>td:nth-child(7){width:34%}"
