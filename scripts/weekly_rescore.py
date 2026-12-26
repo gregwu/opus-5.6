@@ -85,8 +85,10 @@ def main(argv=None):
     a = ap.parse_args(argv)
     os.chdir(ROOT)
     exam = pd.Timestamp(a.exam)
-    now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    print(f"== {now} weekly re-score (exam from {exam.date()}){' DRY RUN' if a.dry_run else ''}")
+    t = datetime.datetime.now(datetime.timezone.utc)
+    now = t.astimezone(__import__("zoneinfo").ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d %H:%M PT")
+    # the log header is the desk's standard (== <ISO UTC>Z): the status page finds runs by it
+    print(f"== {t:%Y-%m-%dT%H:%M:%S}Z weekly re-score (exam from {exam.date()}){' DRY RUN' if a.dry_run else ''}")
     n = T.count()
     rows, candidates = [], []
     for rule, (kind, data) in JOBS.items():

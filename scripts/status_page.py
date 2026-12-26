@@ -42,7 +42,7 @@ GRACE = dt.timedelta(minutes=10)
 # The local model servers the agents use. (Loyal on :8080 was dropped 2026-12-25 after losing to Qwen.)
 SERVERS = [("vLLM (Qwen) :8000", "http://127.0.0.1:8000/v1/models")]
 DESK_EXPORT = os.environ.get("DESK_EXPORT", "/home/greg/git/rustish-desk-export/trading-platform/target/release/desk_export")
-RUN_HEADER = re.compile(r"^== (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})Z")
+RUN_HEADER = re.compile(r"^== (\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?)(?:Z| UTC)")   # also the re-score's old '== 2026-12-26 13:00 UTC'
 
 
 # ---- pure helpers (tested) ----------------------------------------------------------------------

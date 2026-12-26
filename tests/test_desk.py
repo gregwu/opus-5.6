@@ -2157,6 +2157,12 @@ class TestMinutePanel(unittest.TestCase):
         self.assertTrue(((mins >= 360) & (mins <= 540)).all())                  # 06:00-09:00 PT
         self.assertEqual(int(pt.dt.date.value_counts().max()), 1)               # one trade a day
 
+    def test_status_page_finds_runs_by_both_log_headers(self):
+        # the weekly re-score wrote '== 2026-12-26 13:00 UTC', so the page showed it as NEVER RAN (2026-12-26)
+        import status_page as SP
+        runs = SP.log_runs("== 2026-12-26 13:00 UTC weekly re-score\nwrote x\n== 2026-12-27T13:00:02Z weekly re-score\nok")
+        self.assertEqual([r[0].isoformat() for r in runs], ["2026-12-26T13:00:00+00:00", "2026-12-27T13:00:02+00:00"])
+
     def test_status_page_names_a_variant_row_in_words(self):
         import status_page as SP
         self.assertEqual(SP.variant_label("5m_5_34_5_either"), "5m · MACD 5/34/5 · either divergence")
