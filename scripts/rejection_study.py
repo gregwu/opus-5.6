@@ -154,7 +154,7 @@ def table(rows, cols, fmt=None):
 
 def report(R, s, now):
     lines = [f"# Why the ideas fail: rejection study", "",
-             f"Generated {now:%Y-%m-%d %H:%M UTC} by scripts/rejection_study.py from {s.get('ideas', 0)} ideas' practice "
+             f"Generated {now.astimezone(__import__('zoneinfo').ZoneInfo('America/Los_Angeles')):%Y-%m-%d %H:%M PT} by scripts/rejection_study.py from {s.get('ideas', 0)} ideas' practice "
              f"trade lists ({s.get('trades', 0)} trades). Practice period only; no exam data. Measured, not forecast.", "",
              "## Findings", ""] + [f"- {x}" for x in findings(s)]
     if s.get("ideas"):

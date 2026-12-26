@@ -118,5 +118,5 @@ def run_due(log=print, now=None):
 if __name__ == "__main__":
     now = dt.datetime.now(dt.timezone.utc)
     for k, j in JOBS.items():
-        print(f"{k:16} next {next_slot(j, now):%a %Y-%m-%d %H:%M} UTC  {j['cmd']} -> {j['log']}")
+        print(f"{k:16} next {next_slot(j, now).astimezone(__import__('zoneinfo').ZoneInfo('America/Los_Angeles')):%a %Y-%m-%d %H:%M} PT  {j['cmd']} -> {j['log']}")
     sys.exit(0)

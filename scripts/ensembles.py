@@ -211,6 +211,10 @@ def task(name, e, ideas, board_block, datasets, today, root=None, bar=3.0):
     refused = e["state"].get("last_rejected") or []
     near_cap = len(memory.encode()) > MEMORY_CAP - SUMMARY_ROOM
     note = note_path(name, today, root)
+    wdir = os.path.join(folder(name, root), "work")
+    have = sorted(f for f in os.listdir(wdir) if f.endswith(".py")) if os.path.isdir(wdir) else []
+    work_list = (f"\n   Already there from your earlier turns: {', '.join('ensembles/' + name + '/work/' + f for f in have)}"
+                 if have else "")
     return f"""ENSEMBLE TURN. You lead the ensemble '{name}'. Turn {len(e['state'].get('turns', [])) + 1} of at most {e['meta']['total_runs']}.
 
 THE BRIEF (written by the human; it is your mission, fixed):
@@ -242,6 +246,9 @@ HAND BACK ONLY THESE FILES (the desk drops anything else):
    soon as you have a finding, and print summaries only (a few rows per table, never whole frames or long logs).
 2. Append to ensembles/{name}/memory.md at most {MAX_MEMORY_LINES} lines: lasting lessons for your next turns (what was
    measured and what failed, with numbers), not plans or chat.{' Your memory is near its cap: ALSO save ensembles/' + name + '/memory_summary.md (at most 8000 bytes), the whole memory condensed; it replaces memory.md.' if near_cap else ''}
+   Your analysis scripts: save them as ensembles/{name}/work/<short_name>.py (lowercase, digits, _; at most 10 files,
+   60 KB each; new or updated). They are in your sandbox next turn: RERUN or extend them instead of rewriting. The
+   desk keeps no data files (csv, parquet): a work/ script rebuilds them.{work_list}
 3. At most {MAX_CARDS} NEW idea cards, ideas/<rule_name>.md, only for patterns that held in BOTH halves after 0.2%
    round-trip costs with at least 100 trades in each, at the pass bar above. Write every field as a list line
    exactly as shown, starting with "- **". Each card names the forced flow, states the brief's data limits in

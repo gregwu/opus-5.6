@@ -342,7 +342,7 @@ def blockers(ideas, paused=False, model_up=True, firecrawl_up=True, image_ok=Tru
         out.append(("vLLM", f"the local model is not answering at {VLLM}, {len(waiting)} idea(s) wait for an agent: "
                             "start it (opus/local-llm.md)"))
     if waiting and model_up and not budget_left:
-        out.append(("budget", f"{MAX_AGENT_RUNS} agent runs used today, {len(waiting)} idea(s) wait: resumes at 00:00 UTC "
+        out.append(("budget", f"{MAX_AGENT_RUNS} agent runs used today, {len(waiting)} idea(s) wait: resumes at {utc_midnight_pt()} (00:00 UTC) "
                               "(raise MAX_AGENT_RUNS to go faster)"))
     if not firecrawl_up:
         out.append(("Firecrawl", "not answering at 127.0.0.1:3002: the Sunday Scout will fail without web search"))
@@ -381,6 +381,31 @@ def probes():
 def sha(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
+
+
+# --- Pacific time for display (state, logs and the board keep UTC) ----------------------
+from zoneinfo import ZoneInfo  # noqa: E402
+PT = ZoneInfo("America/Los_Angeles")
+
+
+def pt_now():
+    return dt.datetime.now(PT)
+
+
+def pt_event(e):
+    """An event line '2026-12-26 18:46:42Z name: msg' with its time shown in Pacific time."""
+    m = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)Z (.*)", e, re.S)
+    if not m:
+        return e
+    t = dt.datetime.fromisoformat(m.group(1)).replace(tzinfo=dt.timezone.utc).astimezone(PT)
+    return f"{t:%Y-%m-%d %H:%M:%S} PT {m.group(2)}"
+
+
+def utc_midnight_pt():
+    """When the UTC day (the agent-run budget's day) next starts, in Pacific time, e.g. '16:00 PT'."""
+    n = dt.datetime.now(dt.timezone.utc)
+    nxt = (n + dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return f"{nxt.astimezone(PT):%H:%M} PT"
 
 
 # --- state ----------------------------------------------------------------------------
@@ -1017,7 +1042,7 @@ def report(st):
     if before is not None and before != st["blockers"]:
         save_state(st)
         rebuild_page()   # the page's warnings change now, not at its next 10-minute build
-    rows = ["# Desk manager", "", f"Updated {dt.datetime.now(dt.timezone.utc):%Y-%m-%d %H:%M UTC} · agent runs today "
+    rows = ["# Desk manager", "", f"Updated {pt_now():%Y-%m-%d %H:%M PT} · agent runs today "
             f"{st['agent_runs']}/{MAX_AGENT_RUNS} · paused: {'yes' if os.path.exists(PAUSE) else 'no'}", "",
             f"Goal: {__import__('desk_agents').GOAL} Reached: "
             f"{'YES, a CANDIDATE waits for you' if any(i['stage'] == 'CANDIDATE' for i in st['ideas'].values()) else 'not yet'}"
@@ -1036,7 +1061,7 @@ def report(st):
         rows += ["", f"## Waiting for data ({len(parked)}, parked: not blockers)", ""]
         rows += [f"- **{n}**: {i.get('parked_why', 'its data is not on the desk')} (wants: {i.get('data_text', '?')[:120]})"
                  for n, i in parked]
-    rows += ["", "## Recent events", ""] + [f"- {e}" for e in st.get("events", [])[-20:][::-1]]
+    rows += ["", "## Recent events", ""] + [f"- {pt_event(e)}" for e in st.get("events", [])[-20:][::-1]]
     with open(REPORT, "w") as f:
         f.write("\n".join(rows) + "\n")
     write_scoreboard(st)

@@ -44,6 +44,8 @@ Allowed for --role ensemble --name ENS --agent ENS (an ensemble's turn, scripts/
   ensembles/ENS/memory_summary.md   only when memory.md is within 3 KB of its cap: at most 8 KB, it REPLACES
                                memory.md (the old one goes to ensembles/ENS/history/)
   board/outbox.jsonl           as below, posted as ENS
+  ensembles/ENS/work/<name>.py  the ensemble's own analysis scripts, kept between turns (new or updated), valid Python,
+                               at most MAX_WORK_BYTES each and MAX_WORK_FILES in work/; the desk never runs them
   Never its brief.md or state.json (yours and plain code's), never another ensemble's folder.
 
 Allowed for --role review --agent skeptic (an early review a board request asked for, scripts/services.py):
@@ -72,9 +74,12 @@ MAX_IDEA_BYTES, MAX_IDEAS = 8_000, 5
 CARD_LINE = re.compile(r"^- \*\*(.+?):\*\*\s*(.*)$")
 IDEA_REQUIRED = ("Rule (ONE sentence)", "Shape", "Who is forced to trade", "Data that tests it", "Sources")
 RULE_OK_IMPORTS = {"numpy", "pandas", "math"}
+RULE_OK_MODULES = {"backtests.minute_tools"}   # the desk's own minute helpers, exactly this module (not backtests.trials)
 RULE_BANNED = {"open", "exec", "eval", "compile", "__import__", "globals", "locals", "vars", "getattr", "setattr",
                "delattr", "input", "breakpoint", "memoryview", "help"}
 MAX_CODE_BYTES = 20_000
+MAX_WORK_FILES = 10   # an ensemble's ensembles/<name>/work/*.py scripts
+MAX_WORK_BYTES = 60_000   # each: analysis scripts measuring many features run longer than a rule
 MAX_AGENT_IDEAS = 3
 AGENT_FILE = re.compile(r"^agents/([a-z][a-z0-9_]{1,30})\.md$")
 IDEA_UNTESTED = ("Trial #", "Practice", "Exam (after 2026-11-01)", "Skeptic verdict")
@@ -180,13 +185,14 @@ def check_rule(rel, sandbox, repo, name, update=False):
     keys = None
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            bad = [a.name for a in node.names if a.name.split(".")[0] not in RULE_OK_IMPORTS]
+            bad = [a.name for a in node.names if a.name.split(".")[0] not in RULE_OK_IMPORTS and a.name not in RULE_OK_MODULES]
         elif isinstance(node, ast.ImportFrom):
-            bad = [node.module] if (node.module or "").split(".")[0] not in RULE_OK_IMPORTS or node.level else []
+            ok = (node.module or "").split(".")[0] in RULE_OK_IMPORTS or node.module in RULE_OK_MODULES
+            bad = [node.module] if not ok or node.level else []
         else:
             bad = []
         if bad:
-            return f"{rel}: import of {bad[0]} (allowed: numpy, pandas, math)"
+            return f"{rel}: import of {bad[0]} (allowed: numpy, pandas, math, backtests.minute_tools)"
         if isinstance(node, ast.Name) and node.id in RULE_BANNED:
             return f"{rel}: uses {node.id}"
         if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
@@ -258,7 +264,21 @@ def check_ensemble_file(rel, sandbox, repo, ens):
         if os.path.getsize(os.path.join(sandbox, rel)) > EN.MAX_SUMMARY:
             return f"{rel}: larger than {EN.MAX_SUMMARY} bytes", None
         return None, "summary"
-    return f"{rel}: not on the ensemble allowlist (brief.md and state.json are not the ensemble's to write)", None
+    if re.fullmatch(r"work/[a-z0-9_]{1,40}\.py", sub):
+        src = read(os.path.join(sandbox, rel))
+        if len(src.encode()) > MAX_WORK_BYTES:
+            return f"{rel}: larger than {MAX_WORK_BYTES} bytes", None
+        try:
+            __import__("ast").parse(src)
+        except SyntaxError as e:
+            return f"{rel}: syntax error: {e}", None
+        work = os.path.join(repo, base, "work")
+        have = {f for f in os.listdir(work) if f.endswith(".py")} if os.path.isdir(work) else set()
+        if os.path.basename(rel) not in have and len(have) >= MAX_WORK_FILES:
+            return f"{rel}: work/ already holds {MAX_WORK_FILES} scripts: update one instead", None
+        return None, "work"
+    return (f"{rel}: not on the ensemble allowlist (notes/, memory.md, work/<name>.py; brief.md and state.json are"
+            f" not the ensemble's to write; data files are not kept: rebuild them from a work/ script)"), None
 
 
 def check_agent(rel, sandbox, repo):
@@ -415,7 +435,7 @@ def main(argv=None):
                 if how == "new":
                     with open(dst, "x", encoding="utf-8") as f:
                         f.write(read(src))
-                elif how == "append":
+                elif how in ("append", "work"):
                     with open(dst, "w", encoding="utf-8") as f:
                         f.write(read(src))
                 else:   # summary: the old memory to history, the summary becomes memory.md

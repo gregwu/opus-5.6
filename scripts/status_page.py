@@ -11,6 +11,22 @@ import argparse, ast, csv, io, urllib.parse, datetime as dt, glob, html, json, o
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 UTC = dt.timezone.utc
+from zoneinfo import ZoneInfo  # noqa: E402
+PT = ZoneInfo("America/Los_Angeles")   # every time on the page is shown in Pacific time; files keep UTC
+
+
+def pt(t):
+    """A datetime (aware, or naive = UTC) in Pacific time."""
+    return (t if t.tzinfo else t.replace(tzinfo=UTC)).astimezone(PT)
+
+
+def pt_text(s, fmt="%Y-%m-%d %H:%M"):
+    """A stored UTC time string ('2026-12-26T18:46:42Z', '...+00:00', '2026-12-26 18:46') shown in Pacific time,
+    or the string itself when it is not a time."""
+    try:
+        return f"{pt(dt.datetime.fromisoformat(str(s).strip().replace('Z', '').replace(' ', 'T'))):{fmt}} PT"
+    except ValueError:
+        return str(s)
 
 # The desk's timed jobs, in UTC, from scripts/desk_schedule.py (the desk manager runs them; no cron).
 # "since": when the job's schedule went in (UTC); a slot before it was never due, so a job that has not run yet
@@ -252,7 +268,7 @@ def running_now(now, state, procs, fill_lock_pid_alive, fill_log, typical=None, 
     if cur:
         since = dt.datetime.fromisoformat(cur["since"])
         rows.append(["Desk manager step", f"{cur['action']} · {cur['name']}",
-                     f"{since:%H:%M:%S} UTC ({hm((now - since).total_seconds() / 60)})",
+                     f"{pt(since):%H:%M:%S} PT ({hm((now - since).total_seconds() / 60)})",
                      eta(now, since, typical.get(cur["action"]))])   # quant / skeptic: the agent's typical run
     jobs = {}
     for j in state.get("running") or []:   # agent jobs in parallel slots (one row per job; copies share a row)
@@ -262,7 +278,7 @@ def running_now(now, state, procs, fill_lock_pid_alive, fill_log, typical=None, 
         who = {"quant": "code", "ideas agent": "ideas agent"}.get(action, action)
         rows.append([f"Agent slot{'s' if len(slots) > 1 else ''} {', '.join(map(str, slots))}",
                      f"{who} · {name}" + (f" · {len(slots)} copies in parallel" if len(slots) > 1 else ""),
-                     f"{since:%H:%M:%S} UTC ({hm((now - since).total_seconds() / 60)})",
+                     f"{pt(since):%H:%M:%S} PT ({hm((now - since).total_seconds() / 60)})",
                      eta(now, since, typical.get(name if action == "ideas agent" else action))])
     for pid, secs, args in procs:
         started = now - dt.timedelta(seconds=secs)
@@ -327,14 +343,14 @@ def live_nodes(now, state, procs, filling):
     cur, pace = state.get("current"), state.get("pace")
     if cur:
         since = dt.datetime.fromisoformat(cur["since"])
-        what = f"{cur['action']} · {cur['name']} (since {since:%H:%M} UTC, {hm((now - since).total_seconds() / 60)})"
+        what = f"{cur['action']} · {cur['name']} (since {pt(since):%H:%M} PT, {hm((now - since).total_seconds() / 60)})"
         add(["manager"], "step: " + what)
         add(LIVE_NODES.get(cur["action"], []), what)
     elif pace:
         add(["manager"], "busy: between steps" if pace.get("busy") else "idle: nothing to do right now")
     for j in state.get("running") or []:
         since = dt.datetime.fromisoformat(j["since"])
-        what = f"{j['action']} · {j['name']} on slot {j['slot']} (since {since:%H:%M} UTC, {hm((now - since).total_seconds() / 60)})"
+        what = f"{j['action']} · {j['name']} on slot {j['slot']} (since {pt(since):%H:%M} PT, {hm((now - since).total_seconds() / 60)})"
         add(LIVE_NODES.get(j["action"], ["slots"]) + AGENT_BOXES, what)
     for pid, secs, args in procs:
         if args.split()[0].endswith("/desk_export"):
@@ -379,7 +395,7 @@ def running_section(now):
     body = (table(["What", "Detail", "Running for", "Estimated finish"], [[E(c) for c in r] for r in rn])
             if rn else "<p class=m>Nothing running.</p>")
     return (f"{RUN_START}<section id=running><h2>Running now</h2>"
-            f"<p class=m>Updated {now:%H:%M:%S} UTC · refreshes itself at every manager step and every minute</p>{body}"
+            f"<p class=m>Updated {pt(now):%H:%M:%S} PT · refreshes itself at every manager step and every minute</p>{body}"
             f"{live_json(now, state, procs, filling)}</section>{RUN_END}")
 
 
@@ -490,7 +506,7 @@ def table(head, body):
 
 
 def fmt(t):
-    return t.strftime("%a %Y-%m-%d %H:%M UTC") if t else "–"
+    return pt(t).strftime("%a %Y-%m-%d %H:%M PT") if t else "–"
 
 
 def ensembles_section(root, ideas):
@@ -508,11 +524,11 @@ def ensembles_section(root, ideas):
         rows.append([f"<b>{E(n)}</b>", badge("OK" if e["status"] == "open" else e["status"]) + f" {E(status)}",
                      E(m.get("lead", "?")), f"{len(s.get('turns', []))}/{m.get('total_runs', '?')} ({m.get('runs_per_day', '?')}/day)",
                      str(len(mine)), f"{max(ts):.2f}" if ts else "-", str(s.get("rejects_in_row", 0)),
-                     E((s.get("turns") or ["never"])[-1].replace("T", " ")[:16])])
+                     E(pt_text((s.get("turns") or ["never"])[-1]))])
     return ("<h2>Ensembles</h2><p class=m>Standing teams, one question each (ensembles/&lt;name&gt;/brief.md is yours). "
             "Control: <code>python scripts/ensembles.py list|open|pause|close &lt;name&gt;</code> · "
             "<a href=\"ensembles.html\">who talks to whom (chart)</a></p>"
-            + table(["Ensemble", "Status", "Lead", "Turns", "Cards", "Best practice t", "Rejects in a row", "Last turn (UTC)"], rows))
+            + table(["Ensemble", "Status", "Lead", "Turns", "Cards", "Best practice t", "Rejects in a row", "Last turn (PT)"], rows))
 
 
 def board_section(root, n=15):
@@ -525,15 +541,15 @@ def board_section(root, n=15):
                f"<b>{E(m['from'])}</b>" if m["from"] == board.HUMAN else f"{E(m['from'])} <span class=m>(agent claim)</span>")
         body = " ".join(m["body"].split())
         refs = " ".join(f"<code>{E(r)}</code>" for r in m.get("refs") or [])
-        return [f"#{m['id']}", E(m["at"].replace("T", " ")), who, E(", ".join(m["to"])),
+        return [f"#{m['id']}", E(pt_text(m["at"])), who, E(", ".join(m["to"])),
                 E(m["topic"]) + (f" re #{m['re']}" if m.get("re") else ""),
                 E(body if len(body) <= 300 else body[:299] + "…") + (f"<br>{refs}" if refs else "")]
     html_ = "<h2>Board</h2>"
     if q:
         html_ += (f"<div class=w><b>{len(q)} question(s) for you</b>: answer with "
                   f"<code>python scripts/board.py reply &lt;id&gt; \"...\"</code></div>"
-                  + table(["#", "At (UTC)", "From", "To", "Topic", "Message"], [row(m) for m in q]))
-    html_ += (table(["#", "At (UTC)", "From", "To", "Topic", "Message"], [row(m) for m in msgs[::-1][:n]])
+                  + table(["#", "At (PT)", "From", "To", "Topic", "Message"], [row(m) for m in q]))
+    html_ += (table(["#", "At (PT)", "From", "To", "Topic", "Message"], [row(m) for m in msgs[::-1][:n]])
               if msgs else "<p>No messages yet. Post with <code>python scripts/board.py post --to all \"...\"</code></p>")
     return html_
 
@@ -597,17 +613,17 @@ def build(now):
         mark = float(px[-1]["close"]) if px else (st.get("entry") or 0)
         eq = st["cash"] + st["units"] * mark
         dd = eq / st["peak"] - 1 if st.get("peak") else 0
-        pos = (f"{st['units']:.4f} SOXL @ ${st['entry']:.2f}, stop ${st['stop']:.2f}, opened {E(str(st.get('opened_at')))}"
+        pos = (f"{st['units']:.4f} SOXL @ ${st['entry']:.2f}, stop ${st['stop']:.2f}, opened {E(pt_text(st.get('opened_at')))}"
                f" · last close ${mark:.2f}" if st.get("units") else "flat")
         last_bar = st.get("last_heartbeat")
         if newest and last_bar and newest > last_bar:
             warnings.append(f"Paper loop is behind: last bar handled {last_bar}, newest bar in data {newest}")
         out.append("<h2>SOXL paper account</h2>" + table(["Equity (at last close)", "Peak", "Drawdown", "Position",
                    "Last bar handled", "Newest bar in data"],
-                   [[f"${eq:,.2f}", f"${st['peak']:,.2f}", f"{dd:.2%}", pos, E(str(last_bar)), E(str(newest))]]))
-    tb = [[E(t["closed_at"]), f"${float(t['expected_fill']):.2f}", f"${float(t['actual_fill']):.2f}",
+                   [[f"${eq:,.2f}", f"${st['peak']:,.2f}", f"{dd:.2%}", pos, E(pt_text(last_bar)), E(pt_text(newest))]]))
+    tb = [[E(pt_text(t["closed_at"])), f"${float(t['expected_fill']):.2f}", f"${float(t['actual_fill']):.2f}",
            f"${float(t['pnl_usd']):+.2f}", f"{float(t['pnl_r']):+.3f}"] for t in trades[-10:][::-1]]
-    out.append("<h3>Last closed trades</h3>" + table(["Closed (bar, UTC)", "Entry", "Exit", "P&L", "R"], tb)
+    out.append("<h3>Last closed trades</h3>" + table(["Closed (bar, PT)", "Entry", "Exit", "P&L", "R"], tb)
                + f"<p class=m>{len(trades)} closed in total · total P&amp;L "
                f"${sum(float(t['pnl_usd']) for t in trades):+.2f}</p>")
 

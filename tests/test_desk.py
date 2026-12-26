@@ -1597,7 +1597,7 @@ class TestEngineIdeas(unittest.TestCase):
         rows = SP.running_now(now, {"current": {"action": "practice", "name": "x", "since": "2026-12-25T23:20:00+00:00"}},
                               procs, True, log)
         self.assertEqual(rows[0][:2], ["Desk manager step", "practice · x"])
-        self.assertEqual(rows[0][2], "23:20:00 UTC (10 min)")
+        self.assertEqual(rows[0][2], "15:20:00 PT (10 min)")   # 23:20 UTC = 15:20 PST
         self.assertEqual(rows[1][:2], ["Local agent (quant)", "double_rsi"])
         self.assertEqual(rows[2][:2], ["rustish engine (cache fill)", "lab_fade · gappers"])
         self.assertIn("1 of 44 specs done, now lab_fade.json", rows[3][1])
@@ -2082,6 +2082,43 @@ class TestMinutePanel(unittest.TestCase):
         self.assertEqual(b["close"].iloc[0], self.d["close"].iloc[4])
         self.assertEqual(len(self.MT.bars(self.d.iloc[:7], 5)), 1)              # 08:05-08:07 still filling
         self.assertEqual(self.MT.pt_minutes(self.d.index).iloc[0], 61)          # 08:00 UTC bar closes 01:01 PDT
+
+    def test_rules_may_import_the_minute_helpers_but_nothing_else_of_backtests(self):
+        from apply_allowlist import check_rule
+        body = "\ndef rule_r(d):\n    return d['close'] * 0\nRULES = {'r': rule_r}\n"
+        cases = {"from backtests.minute_tools import bars, pt_minutes": None,
+                 "import backtests.minute_tools as mt": None,
+                 "from backtests.trials import add": "import of backtests.trials",
+                 "from backtests import trials": "import of backtests",
+                 "import backtests": "import of backtests"}
+        for imp, want in cases.items():
+            with tempfile.TemporaryDirectory() as box, tempfile.TemporaryDirectory() as repo:
+                os.makedirs(os.path.join(box, "backtests", "agent_rules"))
+                with open(os.path.join(box, "backtests", "agent_rules", "r.py"), "w") as f:
+                    f.write(imp + body)
+                err = check_rule("backtests/agent_rules/r.py", box, repo, "r")
+                if want is None:
+                    self.assertIsNone(err, imp)
+                else:
+                    self.assertIn(want, err or "", imp)
+
+    def test_ensembles_keep_their_work_scripts_but_not_data(self):
+        from apply_allowlist import check_ensemble_file
+        with tempfile.TemporaryDirectory() as box, tempfile.TemporaryDirectory() as repo:
+            os.makedirs(os.path.join(box, "ensembles", "e", "work"))
+            put = lambda rel, text: open(os.path.join(box, rel), "w").write(text)   # noqa: E731
+            put("ensembles/e/work/labels.py", "import pandas as pd\nprint(1)\n")
+            put("ensembles/e/work/bad.py", "def (:\n")
+            put("ensembles/e/work/labels.csv", "a,b\n")
+            self.assertEqual(check_ensemble_file("ensembles/e/work/labels.py", box, repo, "e"), (None, "work"))
+            self.assertIn("syntax error", check_ensemble_file("ensembles/e/work/bad.py", box, repo, "e")[0])
+            self.assertIn("rebuild them", check_ensemble_file("ensembles/e/work/labels.csv", box, repo, "e")[0])
+            os.makedirs(os.path.join(repo, "ensembles", "e", "work"))
+            for k in range(10):
+                open(os.path.join(repo, "ensembles", "e", "work", f"s{k}.py"), "w").write("x = 1\n")
+            self.assertIn("update one", check_ensemble_file("ensembles/e/work/labels.py", box, repo, "e")[0])
+            put("ensembles/e/work/s3.py", "x = 2\n")                              # updating one is fine
+            self.assertEqual(check_ensemble_file("ensembles/e/work/s3.py", box, repo, "e"), (None, "work"))
 
     def test_variant_keys_are_the_card_and_its_sweep_only(self):
         rules = {"r": 1, "r__5m": 2, "r__rsi": 3, "other": 4, "rx": 5}

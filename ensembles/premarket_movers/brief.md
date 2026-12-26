@@ -26,6 +26,23 @@ Base rate the human's desk measured (2026-12-26, all of data/minute_sip): the fi
 09:30 ET open on 426 of 14,428 ticker-days (3%): SOXL 118, SNDK 78, LITE 67, MU 34, INTC 30, AMD 22, MRVL 19, TSLA 13,
 SPCX 12, NVDA 9, the rest 0-6. A first-hour HIGH is not a tradable return: a card must buy at a price it could get.
 
+ONE STEP PER TURN (greg, 2026-12-26): your context is small. Each turn takes the NEXT step below that memory.md does
+not mark done, measures only its 2-3 features, appends the numbers to the note, and ends by writing in memory.md
+'step N done' (or 'step N failed: why'). Never start a second step in the same turn. Run work/ scripts, don't read
+them whole (head -20 shows what one does); keep printed output to summary tables.
+  1. Labels: every ticker-day in data/minute_sip, all of them, not only gappers. Your count must match the 426 of
+     14,428 base rate below; if not, find why before going on. Plus the gap vs the prior close.
+  2. Pre-market volume vs its 20-day average; pre-market range and where the last price sits in it.
+  3. RSI and MACD divergence in the last pre-market hour on 1m and 5m bars.
+  4. Divergence or oversold readings on 1h, 4h and daily bars as of 06:30 PT; daily trend and prior days' returns.
+  5. 1h and 4h %B as of 06:30 PT, and their path over the last week.
+  6. Distance to EMA(50) on 1h and 4h; volume spike on 1h and 4h; yesterday's RVOL.
+  7. VWAP: pre-market VWAP distance and reclaim; prior-session VWAP; 20-session low-anchored VWAP.
+  8. Combine what held in BOTH halves (at most 3 features); then the TRADABLE version on ALL days the rule fires,
+     never only on days already known to be +5% days. Card it only if it clears costs.
+  A feature's return is what a buyer at the 06:30 PT open could get, never the first-hour high. No feature may use a
+  bar that is not complete before 06:30 PT.
+
 THE HUMAN'S OBSERVATION (2026-12-26): an RSI divergence or a MACD divergence may be the pattern. Test that first, then
 explore OTHER possibilities, and on more timeframes than 1m/5m: 1h, 4h and 1d bars too (e.g. a divergence or an
 oversold reading on the 1h/4h/daily chart as of the pre-market, the prior days' trend, a multi-day squeeze or base,

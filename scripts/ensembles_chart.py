@@ -155,7 +155,8 @@ def write(st, root=None, now=None):
     nodes, edges = graph(st, board.read_all(root), ensembles.all_ensembles(root),
                          [n for n in desk_agents.roster(root)] + sorted(desk_agents.LOCKED),
                          services.SERVICES, board.HUMAN, board.DESK)
-    at = (now or dt.datetime.now(dt.timezone.utc)).strftime("%Y-%m-%d %H:%M UTC")
+    from zoneinfo import ZoneInfo
+    at = (now or dt.datetime.now(dt.timezone.utc)).astimezone(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d %H:%M PT")
     p = os.path.join(root, OUT)
     with open(p + ".tmp", "w", encoding="utf-8") as f:
         f.write(page(nodes, edges, at))

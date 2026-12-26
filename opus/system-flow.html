@@ -84,7 +84,11 @@ const LANES = {
   e: { y: 1065, h: 90,  fill: "#161b22", stroke: "#8b949e", label: ["6 · Visibility"] },
 };
 
-const N = (id, lane, x, y, w, h, t, s, tip) => ({ id, lane, x, y, w, h, t, s, tip });
+// Times are shown in Pacific time: the desk schedules in UTC, so "HH:MM UTC" below is converted with today's offset
+// (PST or PDT) when the chart loads.
+const ptTime = d => d.toLocaleTimeString("en-US", { timeZone: "America/Los_Angeles", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) + " PT";
+const toPT = x => x && x.replace(/\b(\d{1,2}):(\d{2}) UTC\b/g, (_, h, m) => { const d = new Date(); d.setUTCHours(+h, +m, 0, 0); return ptTime(d); });
+const N = (id, lane, x, y, w, h, t, s, tip) => ({ id, lane, x, y, w, h, t: toPT(t), s: toPT(s), tip: toPT(tip) });
 const NODES = [
   // 1 · Data
   N("binance", "a", 130, 50, 140, 44, "Binance klines", "data-api.binance.vision",
@@ -182,8 +186,8 @@ const NODES = [
   N("chart", "f", 905, 690, 160, 46, "ensembles.html", "who talks to whom",
     "<b>Ensembles chart</b> (<code>scripts/ensembles_chart.py</code>, plain SVG). Nodes: you, the desk, ensembles, agents, services; size = agent runs, width = board messages, your lines green; a ring = a card past practice. Rebuilt with each manager report; linked from the status page."),
   // 4 · Paper trading
-  N("cron1", "c", 130, 800, 150, 52, "manager schedule", "hourly, weekdays (UTC)",
-    "<b>Hourly schedule</b><code>35 14-20 * * 1-5</code> and <code>5 20,21 * * 1-5</code>, in UTC, run by the desk manager (scripts/desk_schedule.py, no cron) as unit desk-job-soxl_paper: about 5 minutes after each regular-session bar closes."),
+  N("cron1", "c", 130, 800, 150, 52, "manager schedule", "hourly, weekdays",
+    "<b>Hourly schedule</b>weekdays at 14:35 UTC and every hour to 20:35 UTC, then 20:05 UTC and 21:05 UTC (cron, in UTC: <code>35 14-20 * * 1-5</code>, <code>5 20,21 * * 1-5</code>), run by the desk manager (scripts/desk_schedule.py, no cron) as unit desk-job-soxl_paper: about 5 minutes after each regular-session bar closes."),
   N("hourly", "c", 310, 800, 150, 52, "soxl_hourly.sh", "lock → fetch → step",
     "<b>Hourly job</b>Takes a lock, refreshes SOXL bars with yfinance, asks <code>paper_rule.py</code> which rule to trade, then runs one paper step. Log: <code>logs/soxl_paper.log</code>."),
   N("live", "c", 490, 800, 150, 52, "live/run.py", "signal · --once catch-up",
@@ -360,7 +364,7 @@ function applyLive(j) {
     if (on) liveTip[id] = j.nodes[id];
   }
   const jobs = [...new Set([...(j.nodes.slots || []), ...(j.nodes.manager || []), ...(j.nodes.dexport || [])])];
-  const when = new Date(j.updated).toISOString().slice(11, 16) + " UTC";
+  const when = ptTime(new Date(j.updated));
   liveEl.classList.toggle("stale", stale);
   liveEl.innerHTML = (stale ? `<b>● Live status is stale</b> (last update ${when}, ${Math.round(age)} min ago: is the desk manager running?)`
                             : `<b>● Live</b> (${when}): ${esc(j.summary)}`) + (jobs.length ? `<ul>${jobs.map(l => `<li>${esc(l)}</li>`).join("")}</ul>` : "");
