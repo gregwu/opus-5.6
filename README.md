@@ -44,6 +44,9 @@ A free, open-source, **runnable trading desk** for **Claude Opus 5.6** in Claude
 - ⚡ **Low-latency Rust engine**: [microprice + order gate](engine/) with tests and a latency benchmark
 - 🧱 **Risk wall in Rust and Python**: 0.5% sizing, drawdown brake, stale-data and spread checks, four [kill switches](risk/README.md)
 - 📄 **24/7 paper loop** ([live/run.py](live/run.py)) with no AI calls, plus a [schedule](opus/schedule.md) for the nightly and Sunday research jobs
+- 🤖 **An agent team on a local model**: a [desk manager](scripts/desk_manager.py) service runs the Analyst, Coder, Skeptic and standing [ensembles](docs/ensembles.md) on vLLM, two at a time, each in an offline sandbox; an [allowlist](scripts/apply_allowlist.py) decides what comes back
+- 📈 **Minute-bar research**: 1-minute bars with pre-market, [helpers](backtests/minute_tools.py) that keep the future out, and card sweeps where every variant counts as one more trial
+- 🖥️ **Live status**: a status page and a [system-flow chart](opus/system-flow.html) that light up whatever is running now, with every time shown in Pacific time
 
 > [!NOTE]
 > **Built for the article** [*How to Turn Claude Opus 5.6 Into a 24/7 Autonomous Trader*](https://x.com/RohOnChain/status/2135396213910581658) by [@RohOnChain](https://x.com/RohOnChain) (Dec 22, 2026). Its idea: a team of agents on Claude Opus 5.6 researches every night, a referee that isn't the player decides when the work is done, math counts every try, and plain code trades behind a risk wall. This repo is the free, runnable companion. It is an independent community project, not affiliated with the author or Anthropic.
@@ -121,9 +124,11 @@ flowchart LR
     W[Deny rules<br/>.claude/settings.json] -. locks .-> RG
 ```
 
+<a href="https://mermaid.live/view#pako:eNp1VQtvIjcQ_isjpEpETXidLu1F10g8ViQNAQK019NuVHnXBly89taPEIry3ztrh7Ag3UqsbO_MeOb7vhn2tUxRVruB2lKobbYm2sJolkjAx7h0pUmxhvH98G4RJ7XE0V8_Zfhetr_AmK_W9gbsmoFlJMcFlxsD9b4gjjKYFM7A58b1RVJ7DuHKZx7PM-Xs11Q3bzllxMCW2zUQ0LhW8hmurm7hKX5yRAYjJRloJxj8DGWilVBP3rYX90i2scwEc8leLaREQ-JarfQXaDXaP6GjscZ_Zq-YKFlapqHT6lxftdtXrXYlZs_HXMT1heZEgFAr76ZZobQ1TVuemkZmXi4qTgvv9LCfb1hheeY90JIZsAo2XAjg9u1o_oDmMIt-j_qLaOBdR3FdMIPlm0ZOq5G9abffj6YH02lcLwTZpUptKrZM0jPGBt3vnq_OdauVuCVrLaGLiVCyu_E4gtWEYoZ1qaB7DxkRwpwyNQ2pjeI75bTYQUEKRE0oVfgCBX9hTe1ko9hVnEYj7zUb7mfcbGBFLAsA4q554ESobMNoBZHZsKxzPPG-f8VjFbJ7Prcw_D8WUOjGU58OyVBN70rxPiVlPwTlWxQ9HFRM8Z1ln2HupAellDECsgHBiJbmFIquv7Uf9xXJ1pXLiLOqMFUA-gG1CiJBpQOUqaT8KNK_lypz5hS9XuC4fxdPxhFgLwrB5Irpavw7bzLcT7XKleVKHkEWLttUtb8iXIK97Rz2VJMtVVtZQd7DOp1NHicfAjv7eCLU3qDSyQ_xvBR3aKxG5ru-afwRtnEDgqRhi79Pr9BA9_mPiFlE3ccDMQzftH0NXY3MUs9LViomUERWTNowb-p4ij06Gj1e4oSQkO6OJOZEoqU-VfTgfhYPuGaZVSVG7yKg7c7HoEHIEW8olYURfRX-QvMhXZ7z4y7FJl8aX1o0jiNpWJ5i1TiqupKInTlOsH8dDqiSLIYCugwzL2e50lX6o3EJeDkVsR81NUEME1QdZdqHKo_x8k77SycMxbORiBG-ep4mcb2n0Nh7peWqmSMdWIxp_IOsiOqU6U2C1_zPeM70C89Y4LQM_iEmE4bbEYhUE5yG8jQO5n8o1cBvkPpW16GSuz_q8Xflni_OVNAPfd8Lu2_xgMmdr-5MWcxaLlch_yAwDB7Qnw1rl1DLmc4Jp-V_2T6poRZyluAmqVG2JE7YpPZWmpVNO9_JDD9Z7RieuIJiDw04QTXm78dv_wP48ybA" target="_blank" rel="noopener">Open this diagram in a new tab ↗</a> · <a href="opus/system-flow.html" target="_blank" rel="noopener">interactive system flow</a> (open the file in a browser; on the desk it is served at <code>/rustish/desk/flow</code> and lights up what is running)
+
 **The loop:** `SCOUT → RULE → BACKTEST → TRIAL LOG → SKEPTIC → PAPER TRADE → COACH → SCOUT`
 
-**Around it:** `DIRECTOR → ENSEMBLES / ANALYST → IDEA CARDS → CODER → BACKTEST`, all talking on the board, two agent runs at once. A Skeptic verdict counts only if its transcript shows it ran the scorer; a question to you is a blocker until you answer. Design: [docs/ensembles.md](docs/ensembles.md); live picture: [opus/system-flow.html](opus/system-flow.html).
+**Around it:** `DIRECTOR → ENSEMBLES / ANALYST → IDEA CARDS → CODER → BACKTEST`, all talking on the board, two agent runs at once. A Skeptic verdict counts only if its transcript shows it ran the scorer; a question to you is a blocker until you answer. Design: [docs/ensembles.md](docs/ensembles.md); live picture: [opus/system-flow.html](opus/system-flow.html); how it runs day to day: [The agent team](#-the-agent-team-desk-manager).
 
 | Role | Job | Can never |
 |---|---|---|
@@ -193,6 +198,73 @@ No Claude for a role? Run it on a local model served by vLLM: [opus/local-llm.md
 9. **Skills.** A lesson that wins 3 times becomes `.claude/skills/[name]/SKILL.md`.
 10. **Weekly review.** One `/goal` command, on a copy of the project.
 
+## 🤖 The agent team (desk manager)
+
+The desk manager (`scripts/desk_manager.py`, a systemd user service) keeps the desk busy without cron. It moves each idea card through the same gates as the night loop, and runs the agents on a local model (vLLM, see [opus/local-llm.md](opus/local-llm.md)).
+
+**How a card moves:** `idea card → Coder writes backtests/agent_rules/<name>.py → practice score → Skeptic → ONE exam run → CANDIDATE`
+
+- **The Coder** gets 2 tries per card. Two failed tries park the card as `quant_failed`, a blocker for you. A run stopped on purpose (a restart, a kill) doesn't count as a try.
+- **Scoring** is plain code, in an offline Docker sandbox: `scripts/score_rule.py`. It passes a rule only if t > max(3, luck bar), daily t > 2, at least 100 trades, and no peeking, after 0.1% per side.
+- **Every score** goes to `reports/trials.csv`, so the luck bar rises with every try.
+
+### Minute-bar cards
+
+- **Data:** `data/minute_sip/<TICKER>_1m.csv` holds practice bars, 20 tickers with pre-market from 04:00 ET, timestamps as UTC bar starts. Its exam twin is `data/minute/`, from 2026-11-01. Neither is in git: both are built from a local minute-bar cache.
+- **A rule** returns one position per 1m bar, decided at that bar's close and filled at the next bar's open.
+- **Helpers:** [backtests/minute_tools.py](backtests/minute_tools.py) has `bars(d, 5)` for complete 5m bars, plus 1h and 4h bars, `daily(d)`, `to_minutes`, `pt_minutes`, `et_minutes` and `pt_date`. Each bar is usable only from the minute it is complete.
+- **The Coder's task** includes a working minute rule to start from: indicators on 5m bars, an entry window, one trade a day, exits, then back to 1m positions. The agent replaces only the entry and exit logic.
+- **Sweeps:** a card's `Variants` field lists a fixed sweep. Each variant is its own `RULES` key, `<name>__<label>`, up to 12 keys, scored as its own trial. The allowlist refuses a misspelled key, because it would never be scored, and more variants than the card lists.
+
+```bash
+# score a rule file on the minute panel by hand: practice, with its variants; <trials> = trials logged so far
+python3 scripts/score_rule.py backtests/agent_rules/<name>.py <name> data/minute_sip practice <trials> --variants
+```
+
+### Ensembles: standing teams on one question
+
+Each ensemble lives in `ensembles/<name>/`:
+
+| File | What it is | Who writes it |
+|---|---|---|
+| `brief.md` | the question and limits | you, or the Director as coordinator |
+| `memory.md` | lessons with numbers, carried between turns | its lead, append only |
+| `notes/` | one note per turn, with the measurements | its lead |
+| `work/` | analysis scripts it reruns and extends (up to 20, 100 KB each; data files are not kept) | its lead |
+
+A brief can make the lead do one step per turn, as `premarket_movers` does. Limits sit in the brief's header:
+
+- `runs_per_day`: 1–16;
+- `total_runs`: 1–100;
+- `stop_after_rejects`: 1–10.
+
+```bash
+python3 scripts/ensembles.py list                     # status, turns, rejects in a row
+python3 scripts/ensembles.py open|pause|close <name>
+python3 scripts/ensembles.py reset-day <name>         # free today's turns; the total still counts them
+python3 scripts/board.py post --to <name> "..."       # a note the ensemble reads on its next turn
+python3 scripts/board.py reply <id> "..."             # answer a question (a blocker until you do)
+```
+
+### Limits
+
+| Limit | Value | Where |
+|---|---|---|
+| Agent runs at once | 2 | `agents/manager.json` (`max_runs`) |
+| Agent runs per day (UTC) | 96 | `MAX_AGENT_RUNS` in `scripts/desk_manager.py` |
+| One agent run | 60 min | `AGENT_TIMEOUT` |
+| Code tries per card | 2 | `MAX_QUANT_TRIES` |
+| Model context | 131,072 tokens | vLLM `--max-model-len` |
+| Output per agent reply | 32,000 tokens | `MAX_TOKENS` on the desk-manager service (read by `scripts/local_agent.sh`) |
+
+### Watching it
+
+- **`reports/status.html`:** health, blockers, Running now (refreshed every minute), ensembles, the board, and every rule with its latest score. Sweep variants show under their card.
+- **`reports/manager.md`:** the pipeline and recent events.
+- **[opus/system-flow.html](opus/system-flow.html):** the whole desk as boxes. Served next to the status page, it lights up the boxes that are working right now.
+
+All pages show Pacific time (PT). Logs, state, the board and data keep UTC.
+
 ## 🧮 The whole system in 7 lines of math
 
 ```
@@ -232,16 +304,16 @@ opus-5.6/
 │   ├── commands/              scout-night-shift · trade-autopsy · weekly-review · engine-grind
 │   └── skills/funding-filter/ a lesson that won 3 times
 ├── opus/                      getting started · prompts · schedule · go-live · math · master prompt · local LLM
-├── data/                      demo data (simulated), gap checker, exam line
-├── backtests/                 run.py (honest backtester + luck bar) · trials.py (trial log)
+├── data/                      demo data (simulated), gap checker, exam line · minute_sip/ + minute/ (local, not in git)
+├── backtests/                 run.py (honest backtester + luck bar) · trials.py (trial log) · minute_tools.py · agent_rules/ (agent-written rules)
 ├── coach/                     autopsy.py · promote.py · next_focus.py (bandit)
 ├── engine/                    Rust microprice + order gate (+ bench)
 ├── risk/                      Rust + Python risk gate, kill switches (locked)
 ├── live/                      hourly paper loop, no AI calls
 ├── agents/                    Analyst · Coder · Director (locked) · manager.json limits · CHANGELOG
-├── ensembles/                 standing teams: brief (yours) · memory · notes
+├── ensembles/                 standing teams: brief (yours) · memory · notes · work/ (their scripts)
 ├── board/                     messages.jsonl: agents, the desk and you (created on first post)
-├── scripts/                   desk manager · board · ensembles · services · allowlist · status page
+├── scripts/                   desk manager · score_rule · board · ensembles · services · allowlist · status page
 ├── docs/                      ensembles design and build plans
 ├── reports/                   trials.csv · bandit.json · weekly.md · paper trade log
 ├── journal/                   nightly trade autopsies
