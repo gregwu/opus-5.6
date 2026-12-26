@@ -1,7 +1,7 @@
 ---
 name: index_adds
 owner: greg
-status: open
+status: closed
 lead: analyst
 runs_per_day: 2
 total_runs: 20

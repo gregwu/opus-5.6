@@ -433,11 +433,11 @@ class TestManager(unittest.TestCase):
 
     def test_blockers_name_what_to_do(self):
         import desk_manager as M
-        ideas = {"a": {"stage": "blocked", "data_text": "options data", "card": "ideas/a.md"},
+        ideas = {"a": {"stage": "parked", "data_text": "options data", "card": "ideas/a.md"},
                  "b": {"stage": "quant_failed", "tries": 2, "last": "agent exit 1", "card": "ideas/b.md"},
                  "c": {"stage": "CANDIDATE"}, "d": {"stage": "new"}, "e": {"stage": "practice_reject"}}
         got = dict(M.blockers(ideas, model_up=False))
-        self.assertIn("options data", got["a"])
+        self.assertNotIn("a", got)                                        # waiting for data: parked, not a blocker
         self.assertIn("agent exit 1", got["b"])
         self.assertIn("playbook", got["c"])
         self.assertIn("vLLM", got)                                        # an idea waits for the model
@@ -788,6 +788,23 @@ class TestEnsembles(unittest.TestCase):
                      "BOARD here", "ensembles/ens_a/notes/2026-12-26-1.md", "by your 8th step"):
             self.assertIn(want, t)
         self.assertNotIn("memory_summary", t)
+
+    def test_task_shows_last_refusals_and_the_pass_bar(self):
+        EN, d = self.EN, self.d
+        make_ensemble(d)
+        rej = ["ideas/x.md: line is not '- **Field:** value'", "board/outbox.jsonl line 1: refs must be at most 5",
+               "_scratch.py: an ensemble may only write in ensembles/ens_a/", "ensembles/ens_a/tmp.csv: not on the list",
+               "ensembles/ens_a/notes/2026-12-26-2.md: one note per turn"]
+        shown = EN.worth_showing(rej)
+        self.assertEqual(shown, [rej[0], rej[1], rej[4]])                  # scratch scripts and data dropped
+        EN.save_state("ens_a", {"turns": ["2026-12-26T03:00:00"], "last_rejected": shown}, d)
+        t = EN.task("ens_a", EN.all_ensembles(d)["ens_a"], {}, "B", "data/x.csv", "2026-12-27", root=d, bar=3.41)
+        self.assertIn("- ideas/x.md: line is not '- **Field:** value'", t)
+        self.assertIn("t > 3.41 in EACH half", t)
+        self.assertIn("INDEPENDENT observations", t)
+        first = EN.task("ens_a", dict(EN.all_ensembles(d)["ens_a"], state={}), {}, "B", "data/x.csv", "2026-12-27", root=d)
+        self.assertIn("REFUSED FROM YOUR LAST TURN (fix the cause, or the same files are refused again):\n(nothing)", first)
+        self.assertIn("t > 3.00", first)
 
 
 class TestEnsembleAllowlist(TestAllowlist):
@@ -1450,6 +1467,30 @@ class TestEngineIdeas(unittest.TestCase):
         self.assertEqual(st["ideas"]["y"]["stage"], "practice_reject")     # already current
         self.assertEqual(st["ideas"]["z"]["stage"], "exam_reject")         # took its exam: never again
 
+    def test_never_fired_is_parked_not_a_trial(self):
+        import desk_manager as M
+        self.assertTrue(M.never_fired({"trades": 0, "t": 0.0}, "practice"))
+        self.assertFalse(M.never_fired({"trades": 0}, "exam"))                       # the exam run is always logged
+        self.assertFalse(M.never_fired({"trades": 0, "error": "boom"}, "practice"))  # a crash goes to repair
+        self.assertFalse(M.never_fired({"trades": 0, "peeks": True}, "practice"))    # peeking is a real reject
+        self.assertFalse(M.never_fired({"trades": 3, "t": 0.1}, "practice"))
+
+    def test_old_blocked_state_becomes_parked(self):
+        import desk_manager as M
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "ideas"))
+            os.makedirs(os.path.join(d, "backtests"))
+            with open(os.path.join(d, "ideas", "y_idea.md"), "w") as f:
+                f.write("# Idea card\n\n- **Rule (ONE sentence):** r\n- **Data that tests it:** needs new data: ETF flows\n")
+            st = {"ideas": {"y_idea": {"stage": "blocked", "data": None, "tries": 0, "card": "ideas/y_idea.md"}}, "events": []}
+            old, M.ROOT = M.ROOT, d
+            try:
+                M.sync_cards(st)
+            finally:
+                M.ROOT = old
+            self.assertEqual(st["ideas"]["y_idea"]["stage"], "parked")
+            self.assertNotIn("y_idea", dict(M.blockers(st["ideas"])))
+
     def test_edited_blocked_card_is_readded(self):
         import desk_manager as M
         with tempfile.TemporaryDirectory() as d:
@@ -1465,9 +1506,9 @@ class TestEngineIdeas(unittest.TestCase):
             M.ROOT = d
             try:
                 M.sync_cards(st)
-                self.assertEqual(st["ideas"]["x_idea"]["stage"], "blocked")
+                self.assertEqual(st["ideas"]["x_idea"]["stage"], "parked")
                 M.sync_cards(st)
-                self.assertEqual(st["ideas"]["x_idea"]["stage"], "blocked")       # unchanged card: stays blocked
+                self.assertEqual(st["ideas"]["x_idea"]["stage"], "parked")        # unchanged card: stays parked
                 write("SOXL regular-hours 30-minute bars, data/SOXL_30m_rth.csv")
                 M.sync_cards(st)
                 self.assertEqual(st["ideas"]["x_idea"]["stage"], "new")

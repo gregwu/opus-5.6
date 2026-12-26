@@ -301,7 +301,6 @@ def review_verdict(text):
 
 
 FIX = {
-    "blocked": "its card's data ({data_text!r}) is not a desk dataset. Add that data, or edit 'Data that tests it' in {card}",
     "quant_failed": "the Quant agent failed {tries} times ({last}). Code it by hand in backtests/agent_rules/{name}.py, "
                     "or make the rule in {card} simpler",
     "score_failed": "scoring crashed ({last}). Check the rule file and docker image {image}",
@@ -404,12 +403,15 @@ def sync_cards(st):
     for path in sorted(glob.glob(os.path.join(ROOT, "ideas", "*.md"))):
         fields = SP.parse_card(open(path, encoding="utf-8").read())
         name = SP.card_rule(fields, os.path.basename(path)[:-3])
-        if name in st["ideas"] and st["ideas"][name]["stage"] == "blocked":
+        if name in st["ideas"] and st["ideas"][name]["stage"] == "blocked":   # the old name of 'parked'
+            st["ideas"][name]["stage"] = "parked"
+            st["ideas"][name].setdefault("parked_why", "its data is not on the desk")
+        if name in st["ideas"] and st["ideas"][name]["stage"] == "parked" and not st["ideas"][name].get("never_fired"):
             text = fields.get("Data that tests it", "")
             spec = engine_spec(text)
             if pick_data(text) and (not spec or os.path.exists(os.path.join(ROOT, spec[0]))):
                 old = st["ideas"].pop(name)   # card edited, or the desk gained its data: start it again
-                event(st, name, f"its data is on the desk now (was blocked on {old.get('data_text', '')[:60]!r}): re-added")
+                event(st, name, f"its data is on the desk now (was parked on {old.get('data_text', '')[:60]!r}): re-added")
         if name in st["ideas"]:
             st["ideas"][name].setdefault("data_text", fields.get("Data that tests it", "")[:160])
             st["ideas"][name].setdefault("by", DA.by_of(st, name))
@@ -420,17 +422,19 @@ def sync_cards(st):
             spec, universe = engine_spec(fields["Data that tests it"])
             if not os.path.exists(os.path.join(ROOT, spec)):
                 data = None
-        st["ideas"][name] = {"stage": "new" if data else "blocked", "data": data, "tries": 0,
+        st["ideas"][name] = {"stage": "new" if data else "parked", "data": data, "tries": 0,
                              "exam_clean": not fields.get("Exam-clean", "yes").lower().startswith("no"),
                              "data_text": fields.get("Data that tests it", "")[:160],
                              "card": os.path.relpath(path, ROOT), "rule": fields.get("Rule (ONE sentence)", ""),
                              "by": DA.by_of(st, name)}
         if data == ENGINE:   # nothing to code: rustish's simulator runs the frozen spec as-is
             st["ideas"][name].update(stage="coded", spec=spec, universe=universe)
-        event(st, name, f"added from {os.path.basename(path)}" + ("" if data else ": BLOCKED, no matching data file"))
+        if not data:
+            st["ideas"][name]["parked_why"] = "its data is not on the desk"
+        event(st, name, f"added from {os.path.basename(path)}" + ("" if data else ": PARKED, waiting for data the desk doesn't have"))
         import board
         board.safe_post(board.DESK, ["all"], "idea", f"new card {name} by {st['ideas'][name]['by']}"
-                        + ("" if data else ": BLOCKED, its data is not on the desk"), [os.path.relpath(path, ROOT)], root=ROOT)
+                        + ("" if data else ": PARKED, its data is not on the desk"), [os.path.relpath(path, ROOT)], root=ROOT)
         if os.path.exists(os.path.join(ROOT, "backtests", "agent_rules", f"{name}.py")):
             st["ideas"][name]["stage"] = "coded"
 
@@ -455,7 +459,7 @@ def run_agent(role, task, name, extra_env, allow_role=None, allow_args=(), agent
     from apply_allowlist import main as apply
     fd, sbfile = tempfile.mkstemp()
     os.close(fd)
-    _tl.applied = []
+    _tl.applied, _tl.rejected = [], []
     _tl.run = (slot_home(getattr(_tl, "slot", 0)), time.time())   # where and when: scripts/transcripts.py finds the session
     env = dict(os.environ, LOCAL_AGENT_SANDBOX_FILE=sbfile, LOCAL_AGENT_DATA_BEFORE=EXAM, HERMES_HOME=slot_home(getattr(_tl, "slot", 0)),
                PATH=os.path.expanduser("~/.local/bin") + ":/usr/local/bin:/usr/bin:/bin", **extra_env)
@@ -476,7 +480,7 @@ def run_agent(role, task, name, extra_env, allow_role=None, allow_args=(), agent
     import contextlib, io
     with contextlib.redirect_stdout(io.StringIO()):
         applied, rejected = apply([sandbox, "--repo", ROOT, "--role", allow_role or role, "--name", name, *allow_args])
-    _tl.applied = list(applied)
+    _tl.applied, _tl.rejected = list(applied), list(rejected)
     import shutil
     shutil.rmtree(sandbox, ignore_errors=True)   # the transcript (<sandbox>.log) stays; the 300 MB copy goes
     return bool(applied), f"applied {applied or 'nothing'}" + (f"; rejected {rejected}" if rejected else "")
@@ -554,9 +558,18 @@ def score(name, data, mode):
         note = f"MANAGER {mode} on {data}: {mode} trades={res['trades']} t={res['t']:.2f} bar={res['bar']:.2f}"
         if "t_excess" in res:
             note += f" excess t={res['t_excess']:.2f} vs equal-weight S&P 500 (survivor-biased universe; trades = entries)"
+    if never_fired(res, mode):
+        res["trials"] = trials - 1   # nothing was measured, so no trial is logged and the luck bar doesn't move
+        return res, note + ": the rule never fired on this data, not a trial (parked: its trigger needs other data)"
     verdict = "PASS" if res.get("pass") else "REJECT"
     T.add(f"{name} ({'exam' if mode == 'exam' else 'practice'}, desk manager)", by="manager", verdict=verdict, notes=note)
     return res, note
+
+
+def never_fired(res, mode):
+    """The pre-scoring check: a practice run that made no trade at all (no crash, no peeking) measured nothing. Its
+    trigger can't be computed from the card's data (a news, ETF-flow or other-asset rule scored on price bars)."""
+    return mode == "practice" and not res.get("error") and not res.get("peeks") and res.get("trades") == 0
 
 
 DESK_ENV = os.path.expanduser(os.environ.get("DESK_ENV", "~/.config/opus-desk/desk.env"))
@@ -804,6 +817,9 @@ def step(st, action, name):
         else:
             i["practice"], i["sha"] = res, sha(rule_file)
             i["stage"] = "practice_pass" if res["pass"] else "practice_reject"
+            if i["data"] != ENGINE and never_fired(res, "practice"):
+                i.update(stage="parked", never_fired=True,
+                         parked_why=f"the coded rule never fired on {i['data']}: its trigger needs data the desk doesn't have")
             if res.get("error") and i["data"] != ENGINE and i.get("repairs", 0) < 1:
                 i["stage"] = "repair"   # the code crashed, the idea was never measured: a code agent repairs it once
         event(st, name, f"{note} -> {i['stage']}")
@@ -922,6 +938,11 @@ def report(st):
                     f"{'t=%.2f, %d trades' % (pr['t'], pr['trades']) if 'trades' in pr else '-'}"
                     f"{' (excess t=%.2f)' % pr['t_excess'] if 't_excess' in pr else ''} | "
                     f"{'t=%.2f, %d trades' % (ex['t'], ex['trades']) if 'trades' in ex else '-'} |")
+    parked = [(n, i) for n, i in sorted(st["ideas"].items()) if i["stage"] == "parked"]
+    if parked:
+        rows += ["", f"## Waiting for data ({len(parked)}, parked: not blockers)", ""]
+        rows += [f"- **{n}**: {i.get('parked_why', 'its data is not on the desk')} (wants: {i.get('data_text', '?')[:120]})"
+                 for n, i in parked]
     rows += ["", "## Recent events", ""] + [f"- {e}" for e in st.get("events", [])[-20:][::-1]]
     with open(REPORT, "w") as f:
         f.write("\n".join(rows) + "\n")
@@ -1190,7 +1211,11 @@ def run_ensemble_turn(st, name, today):
     datasets = "; ".join(f"{f} ({COLUMNS[f].split('(')[0].strip() if f != PANEL else 'S&P 500 daily panel'})"
                          for f in DATASETS.values())
     seen = max([m["id"] for m in board.inbox(name, 50, root=ROOT)] or [0])
-    task = EN.task(name, e, st["ideas"], board.board_block(name, root=ROOT), datasets, today, root=ROOT)
+    from backtests.run import luck_bar
+    with open(os.path.join(ROOT, "reports", "trials.csv")) as f:
+        trials = max(0, sum(1 for _ in f) - 1)
+    task = EN.task(name, e, st["ideas"], board.board_block(name, root=ROOT), datasets, today, root=ROOT,
+                   bar=max(3.0, luck_bar(trials + 1)))
     st["agent_runs"] += 1
     s = e["state"]
     s.setdefault("turns", []).append(dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
@@ -1201,6 +1226,9 @@ def run_ensemble_turn(st, name, today):
                         allow_args=("--agent", name))
     new = sorted(os.path.basename(p)[:-3] for p in _tl.applied if p.startswith("ideas/"))
     st.setdefault("card_by", {}).update({n: name for n in new})
+    s = EN.load_state(name, ROOT)   # re-read: plain code may have changed it while the agent ran
+    s["last_rejected"] = EN.worth_showing(_tl.rejected)
+    EN.save_state(name, s, ROOT)
     DA.record_run(st, name, "ensemble", ok, cards=new, note=msg)
     event(st, f"{name} (ensemble turn {len(s['turns'])})", f"{msg}; new cards: {', '.join(new) or 'none'}")
     if len(s["turns"]) >= e["meta"]["total_runs"]:

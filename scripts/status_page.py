@@ -141,7 +141,7 @@ def engine_catalog(root):
 def engine_rows(ideas):
     """Intraday (engine) ideas from the manager's state as table cells, most advanced first. Pure (tested)."""
     order = ["CANDIDATE", "accepted", "practice_pass", "coded", "exam_reject", "skeptic_rejected", "practice_reject",
-             "exam_unclean", "score_failed", "skeptic_failed", "changed_after_review", "exam_done", "blocked"]
+             "exam_unclean", "score_failed", "skeptic_failed", "changed_after_review", "exam_done", "parked"]
     rank = lambda st: order.index(st) if st in order else len(order)
     out = []
     for name, i in sorted(((n, i) for n, i in ideas.items() if i.get("data") == "engine"),

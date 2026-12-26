@@ -193,13 +193,22 @@ def note_path(name, today, root=None):
     return f"ensembles/{name}/notes/{today}-{n}.md"
 
 
-def task(name, e, ideas, board_block, datasets, today, root=None):
+def worth_showing(rejected, limit=8):
+    """The refusals the lead can act on: cards, notes, memory and board lines; scratch scripts and data are dropped
+    every turn anyway and only add noise."""
+    keep = [r for r in rejected if r.split(":", 1)[0].strip().startswith(("ideas/", "board/", "ensembles/"))
+            and not r.split(":", 1)[0].strip().endswith((".py", ".csv", ".json", ".parquet"))]
+    return [r[:300] for r in keep[:limit]]
+
+
+def task(name, e, ideas, board_block, datasets, today, root=None, bar=3.0):
     """The lead's task for one turn. Plain code: the brief and memory are quoted, never rewritten."""
     mem_path = os.path.join(folder(name, root), "memory.md")
     memory = open(mem_path, encoding="utf-8").read() if os.path.exists(mem_path) else ""
     cards = [f"- {n}: {i['stage']}" + (f", practice t={i['practice']['t']:.2f} on {i['practice'].get('trades')} trades"
                                          if "t" in (i.get("practice") or {}) else "")
              for n, i in sorted(ideas.items()) if i.get("by") == name] or ["(none yet)"]
+    refused = e["state"].get("last_rejected") or []
     near_cap = len(memory.encode()) > MEMORY_CAP - SUMMARY_ROOM
     note = note_path(name, today, root)
     return f"""ENSEMBLE TURN. You lead the ensemble '{name}'. Turn {len(e['state'].get('turns', [])) + 1} of at most {e['meta']['total_runs']}.
@@ -213,6 +222,16 @@ YOUR MEMORY (what this ensemble learned in earlier turns; only you and the human
 YOUR CARDS AND THE DESK'S RESULTS ON THEM (plain code; a reject is a finding too):
 {chr(10).join(cards)}
 
+WHAT THE DESK REFUSED FROM YOUR LAST TURN (fix the cause, or the same files are refused again):
+{chr(10).join('- ' + r for r in refused) if refused else '(nothing)'}
+
+THE DESK'S PASS BAR (a card below it is a wasted trial):
+- t > {bar:.2f} in EACH half after the 0.2% round-trip cost, with at least 100 trades in each half; the desk's daily
+  t must also exceed 2. Today's bar is max(3, the luck bar after every trial so far): it rises with each card.
+- Compute t on INDEPENDENT observations: one return per trade on a single instrument, or one return per day (or per
+  month) for a basket of stocks. Stocks that trade on the same day move together: counting each stock-day or
+  stock-month as its own observation inflates t many times over, and the desk will not count it.
+
 {board_block}
 
 HAND BACK ONLY THESE FILES (the desk drops anything else):
@@ -222,7 +241,8 @@ HAND BACK ONLY THESE FILES (the desk drops anything else):
 2. Append to ensembles/{name}/memory.md at most {MAX_MEMORY_LINES} lines: lasting lessons for your next turns (what was
    measured and what failed, with numbers), not plans or chat.{' Your memory is near its cap: ALSO save ensembles/' + name + '/memory_summary.md (at most 8000 bytes), the whole memory condensed; it replaces memory.md.' if near_cap else ''}
 3. At most {MAX_CARDS} NEW idea cards, ideas/<rule_name>.md, only for patterns that held in BOTH halves after 0.2%
-   round-trip costs with at least 100 trades in each. Each card names the forced flow, states the brief's data limits in
+   round-trip costs with at least 100 trades in each, at the pass bar above. Write every field as a list line
+   exactly as shown, starting with "- **". Each card names the forced flow, states the brief's data limits in
    Caveats, and uses only '# Idea card' plus these lines:
    - **Rule (ONE sentence):** a mechanical rule using only data from BEFORE the bar it trades
    - **Rule name:** <rule_name>  (the same as the file name)
