@@ -2182,7 +2182,7 @@ class TestMinutePanel(unittest.TestCase):
             self.assertFalse(D.stopped_by_signal(msg), msg)
 
     def test_ensembles_keep_their_work_scripts_but_not_data(self):
-        from apply_allowlist import check_ensemble_file
+        from apply_allowlist import check_ensemble_file, MAX_WORK_FILES
         with tempfile.TemporaryDirectory() as box, tempfile.TemporaryDirectory() as repo:
             os.makedirs(os.path.join(box, "ensembles", "e", "work"))
             put = lambda rel, text: open(os.path.join(box, rel), "w").write(text)   # noqa: E731
@@ -2193,7 +2193,7 @@ class TestMinutePanel(unittest.TestCase):
             self.assertIn("syntax error", check_ensemble_file("ensembles/e/work/bad.py", box, repo, "e")[0])
             self.assertIn("rebuild them", check_ensemble_file("ensembles/e/work/labels.csv", box, repo, "e")[0])
             os.makedirs(os.path.join(repo, "ensembles", "e", "work"))
-            for k in range(10):
+            for k in range(MAX_WORK_FILES):
                 open(os.path.join(repo, "ensembles", "e", "work", f"s{k}.py"), "w").write("x = 1\n")
             self.assertIn("update one", check_ensemble_file("ensembles/e/work/labels.py", box, repo, "e")[0])
             put("ensembles/e/work/s3.py", "x = 2\n")                              # updating one is fine

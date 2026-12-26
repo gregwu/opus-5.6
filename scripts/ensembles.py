@@ -6,7 +6,7 @@
 ensembles/<name>/
     brief.md       YOURS (agents never write it): frontmatter + the brief.
                      name, owner (greg | coordinator), status (proposed | open | paused | closed), lead (an ideas
-                     agent in agents/), runs_per_day (1-8), total_runs (1-100), stop_after_rejects (1-10)
+                     agent in agents/), runs_per_day (1-16), total_runs (1-100), stop_after_rejects (1-10)
     memory.md      what the ensemble learned: its lead may only APPEND (<= 15 lines a turn); private to the ensemble
     notes/         one new note per turn: what it measured and how
     history/       old memory files (a summary replaces memory.md only when it is near its cap)
@@ -32,7 +32,7 @@ MAX_SUMMARY = 8_000
 MAX_MEMORY_LINES = 15
 MAX_CARDS = 2
 PIPELINE = ("new", "coded", "practice_pass", "accepted", "repair")
-BOUNDS = {"runs_per_day": (1, 8), "total_runs": (1, 100), "stop_after_rejects": (1, 10)}
+BOUNDS = {"runs_per_day": (1, 16), "total_runs": (1, 100), "stop_after_rejects": (1, 10)}
 MAX_ENSEMBLES = 8            # brief folders in all, the human's included
 COORDINATOR = "coordinator"
 BRIEF_FILE = re.compile(r"^ensembles/([a-z][a-z0-9_]{1,30})/brief\.md$")
@@ -214,6 +214,7 @@ def worth_showing(rejected, limit=8):
 
 def task(name, e, ideas, board_block, datasets, today, root=None, bar=3.0):
     """The lead's task for one turn. Plain code: the brief and memory are quoted, never rewritten."""
+    import apply_allowlist as AA   # the work/ caps the task quotes (imported here: apply_allowlist imports this module)
     mem_path = os.path.join(folder(name, root), "memory.md")
     memory = open(mem_path, encoding="utf-8").read() if os.path.exists(mem_path) else ""
     cards = [f"- {n}: {i['stage']}" + (f", practice t={i['practice']['t']:.2f} on {i['practice'].get('trades')} trades"
@@ -257,8 +258,8 @@ HAND BACK ONLY THESE FILES (the desk drops anything else):
    soon as you have a finding, and print summaries only (a few rows per table, never whole frames or long logs).
 2. Append to ensembles/{name}/memory.md at most {MAX_MEMORY_LINES} lines: lasting lessons for your next turns (what was
    measured and what failed, with numbers), not plans or chat.{' Your memory is near its cap: ALSO save ensembles/' + name + '/memory_summary.md (at most 8000 bytes), the whole memory condensed; it replaces memory.md.' if near_cap else ''}
-   Your analysis scripts: save them as ensembles/{name}/work/<short_name>.py (lowercase, digits, _; at most 10 files,
-   60 KB each; new or updated). They are in your sandbox next turn: RERUN or extend them instead of rewriting. The
+   Your analysis scripts: save them as ensembles/{name}/work/<short_name>.py (lowercase, digits, _; at most {AA.MAX_WORK_FILES} files,
+   {AA.MAX_WORK_BYTES // 1000} KB each; new or updated). They are in your sandbox next turn: RERUN or extend them instead of rewriting. The
    desk keeps no data files (csv, parquet): a work/ script rebuilds them.{work_list}
 3. At most {MAX_CARDS} NEW idea cards, ideas/<rule_name>.md, only for patterns that held in BOTH halves after 0.2%
    round-trip costs with at least 100 trades in each, at the pass bar above. Write every field as a list line

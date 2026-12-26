@@ -64,7 +64,7 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 EXAM = "2026-11-01"
 TICK = 600                      # seconds between passes when there is nothing to do
 BUSY_PAUSE = 5                  # seconds between passes while there is work (keep the desk busy)
-MAX_AGENT_RUNS = 48             # local model runs per UTC day (Quant + Skeptic + idle Scout); the Coach and the
+MAX_AGENT_RUNS = 96             # local model runs per UTC day (Quant + Skeptic + idle Scout); the Coach and the
                                 # weekly Scout queue behind the same lock (local_agent.sh waits up to an hour)
 AGENT_BACKLOG = 2               # import more only while fewer ideas than this wait for an agent (Quant / Skeptic)
 IDLE_SCOUTS_PER_DAY = 8         # Scout runs when nothing is left to import or score: first the improvement Scout
@@ -1608,7 +1608,7 @@ name: <name, = the folder name>
 owner: coordinator
 status: open | proposed | paused | closed
 lead: <an ideas agent in agents/>
-runs_per_day: 1..4
+runs_per_day: 1..16
 total_runs: 1..100
 stop_after_rejects: 1..10
 change: <one line: why, with the scoreboard or study number>

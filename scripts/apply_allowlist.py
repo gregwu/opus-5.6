@@ -78,8 +78,8 @@ RULE_OK_MODULES = {"backtests.minute_tools"}   # the desk's own minute helpers, 
 RULE_BANNED = {"open", "exec", "eval", "compile", "__import__", "globals", "locals", "vars", "getattr", "setattr",
                "delattr", "input", "breakpoint", "memoryview", "help"}
 MAX_CODE_BYTES = 20_000
-MAX_WORK_FILES = 10   # an ensemble's ensembles/<name>/work/*.py scripts
-MAX_WORK_BYTES = 60_000   # each: analysis scripts measuring many features run longer than a rule
+MAX_WORK_FILES = 20   # an ensemble's ensembles/<name>/work/*.py scripts
+MAX_WORK_BYTES = 100_000   # each: analysis scripts measuring many features run longer than a rule
 MAX_AGENT_IDEAS = 3
 AGENT_FILE = re.compile(r"^agents/([a-z][a-z0-9_]{1,30})\.md$")
 IDEA_UNTESTED = ("Trial #", "Practice", "Exam (after 2026-11-01)", "Skeptic verdict")

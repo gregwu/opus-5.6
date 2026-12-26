@@ -3,7 +3,7 @@ name: premarket_movers
 owner: greg
 status: open
 lead: analyst
-runs_per_day: 8
+runs_per_day: 16
 total_runs: 40
 stop_after_rejects: 3
 ---
