@@ -1,0 +1,173 @@
+"""scripts/turn_checks.py: plain-code checks after every ensemble turn and every failed code try. No AI.
+
+What a human reviewer kept catching by hand on 2026-12-26, said at once by the desk, as a fact on the board:
+  - a turn that saved no note: its results are lost (the numbers its commands printed are quoted from Hermes's record)
+  - the same refusal turn after turn (memory edited instead of appended, notes overwritten); the third time it is a
+    question to the human
+  - rates written as '~12%' with no count next to them: not measured
+  - more than one step marked done in one turn when the brief says ONE STEP PER TURN
+  - a code try that wrote no rule file: a near-miss of the card's name in its transcript, a reply past the output cap
+Judgment calls (a test on days already known to be winners, a first-hour high used as a return, many cuts, peeking)
+are the monitor agent's (.claude/agents/monitor.md); monitor_task() builds its task from the same facts.
+"""
+import difflib, os, re
+from collections import Counter
+
+STEP_DONE = re.compile(r"(?i)\bsteps?\s+(\d+)(?:\s*(?:-|–|to)\s*(\d+))?\s+(?:is\s+|are\s+)?done\b")
+APPROX = re.compile(r"~\s?\d+(?:\.\d+)?\s?%")
+COUNTED = re.compile(r"\bn\s*=\s*\d|\d[\d,]*\s+of\s+\d")
+REFUSALS = {"memory": "memory is append-only", "note": "notes are never overwritten"}
+ESCALATE_AFTER = 3      # the same refusal this many turns in a row: a question to the human
+MAX_QUOTE = 900         # characters of printed numbers quoted in a desk post
+TAIL = 3000             # characters of transcript and of printed numbers in the monitor's task
+
+
+def steps_done(text):
+    """The step numbers a text marks done: 'Step 2 done', 'Step 4-7 done' (4, 5, 6, 7)."""
+    out = set()
+    for a, b in STEP_DONE.findall(text or ""):
+        lo, hi = int(a), int(b or a)
+        if hi < lo or hi - lo > 20:
+            hi = lo
+        out.update(range(lo, hi + 1))
+    return out
+
+
+def approx_rates(text):
+    """Lines that give a rate as '~12%' with no count (n=..., 'x of y') on the same line."""
+    return [l.strip() for l in (text or "").splitlines() if APPROX.search(l) and not COUNTED.search(l)]
+
+
+def name_typos(text, name, top=3):
+    """[(spelling, count)] of names in `text` that are near-misses of `name` (premaster_ for premarket_), variant
+    keys included (their part before '__')."""
+    seen = Counter(t.split("__")[0] for t in re.findall(r"[a-z][a-z0-9_]{3,80}", text or ""))
+    want = name.split("_")
+    out = []
+    for tok, k in seen.items():
+        parts = tok.split("_")
+        if tok == name or len(parts) != len(want):
+            continue
+        diff = [(a, b) for a, b in zip(parts, want) if a != b]
+        if len(diff) != 1:
+            continue
+        a, b = diff[0]
+        if abs(len(a) - len(b)) <= 2 and min(len(a), len(b)) >= 4 \
+                and difflib.SequenceMatcher(None, a, b).ratio() >= 0.6:
+            out.append((tok, k))
+    return sorted(out, key=lambda x: -x[1])[:top]
+
+
+def ordinal(n):
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def refusal_kinds(rejected):
+    """{kind: the first refusal text of that kind} among a turn's refused files."""
+    out = {}
+    for r in rejected or []:
+        for kind, needle in REFUSALS.items():
+            if needle in r and kind not in out:
+                out[kind] = r
+    return out
+
+
+def ensemble_findings(name, turn, applied, rejected, note_text, old_memory, new_memory, brief, printed, history,
+                      human="greg"):
+    """(desk post body or None, question for the human or None, updated history) for one ensemble turn. Pure.
+    history: the ensemble's state.json 'checks' ({"streak": {kind: turns in a row}})."""
+    hist = {"streak": dict((history or {}).get("streak", {}))}
+    lines, question = [], None
+    if not any("/notes/" in p for p in applied or []):
+        quote = "\n".join(printed or [])[-MAX_QUOTE:]
+        lines.append(f"Turn {turn} saved NO note, so whatever it measured is lost to the desk. "
+                     + (f"The last numbers its commands printed (from Hermes's record, not checked):\n{quote}"
+                        if quote else "Its commands printed no numbers the desk could find.")
+                     + "\nWrite the note FIRST, then add to it after each measurement.")
+    kinds = refusal_kinds(rejected)
+    for kind in REFUSALS:
+        hist["streak"][kind] = hist["streak"].get(kind, 0) + 1 if kind in kinds else 0
+    for kind, text in kinds.items():
+        n = hist["streak"][kind]
+        lines.append(f"Refused{f' for the {ordinal(n)} turn in a row' if n > 1 else ''}: {text[:400]}")
+        if n >= ESCALATE_AFTER:
+            question = (f"Ensemble {name} has had the same refusal ({kind}) {n} turns in a row: {text[:300]} "
+                        f"Its lessons are not being kept. Change its brief or prompt, or pause it: "
+                        f"python scripts/ensembles.py pause {name}. Reply here when decided.")
+    approx = approx_rates(note_text)
+    if approx:
+        lines.append("Not measured: rates with no count, e.g. " + " | ".join(a[:120] for a in approx[:3])
+                     + ". Report n and the rate, or write 'not measured'.")
+    if "ONE STEP PER TURN" in (brief or ""):
+        before = steps_done(old_memory)
+        delta = new_memory[len(old_memory):] if (new_memory or "").startswith(old_memory or "") else ""
+        claimed = sorted(steps_done(delta + "\n" + (note_text or "")) - before)
+        if len(claimed) > 1:
+            nxt = min(set(range(1, 30)) - before)
+            lines.append(f"Turn {turn} marks steps {', '.join(map(str, claimed))} done; memory.md had "
+                         f"{', '.join(map(str, sorted(before))) or 'none'}. The brief allows ONE step per turn: "
+                         f"the next is step {nxt}, measured with tables in the note.")
+    body = (f"Desk check of turn {turn} (plain code, facts):\n" + "\n".join(f"{k}) {l}" for k, l in
+                                                                    enumerate(lines, 1))) if lines else None
+    return body, question, hist
+
+
+def code_findings(name, try_no, log_text):
+    """Desk post body for a code try that wrote no rule file. Pure."""
+    parts = [f"Code try {try_no} on {name} wrote no valid rule file."]
+    typos = name_typos(log_text, name)
+    if typos:
+        parts.append("Its transcript spells the name differently: "
+                     + ", ".join(f"{t!r} ({k}x)" for t, k in typos) + f". The name is exactly {name!r}.")
+    if "Response remained truncated" in (log_text or ""):
+        parts.append("A reply ran past the output cap (MAX_TOKENS) four times and the run stopped.")
+    tail = " ".join(l.strip() for l in (log_text or "").strip().splitlines()[-6:] if l.strip())[-400:]
+    if tail:
+        parts.append(f"Last lines of its transcript: {tail}")
+    return " ".join(parts)
+
+
+def monitor_task(item, human="greg"):
+    """The monitor agent's task for one queued review (item: see desk_manager.queue_monitor). Pure."""
+    name, kind = item["name"], item["kind"]
+    if kind == "ensemble":
+        files = (f"its brief ensembles/{name}/brief.md, memory ensembles/{name}/memory.md, the note(s) it saved: "
+                 f"{', '.join(item.get('notes') or []) or 'NONE'}, and its scripts in ensembles/{name}/work/")
+        to = f'["{name}"]'
+    else:
+        files = f"the idea card ideas/{name}.md and, if it exists, backtests/agent_rules/{name}.py"
+        to = f'["{item.get("agent") or human}"]'
+    return f"""MONITOR REVIEW of {item['what']}. You are the desk's monitor: you read what an agent just did, check it
+against the desk rules (CLAUDE.md, AGENTS.md) and its brief or card, and post corrections on the board. You change
+nothing else: write ONLY board/outbox.jsonl.
+
+WHAT THE DESK RECORDED (plain code, facts): {item.get('event', '')[:1500]}
+{item.get('desk') or 'The desk check found nothing.'}
+
+READ in /workspace: {files}.
+
+WHAT ITS COMMANDS PRINTED LAST (Hermes's record):
+{(item.get('printed') or 'nothing recorded')[-TAIL:]}
+
+THE END OF ITS TRANSCRIPT (its own reasoning, not evidence):
+{(item.get('log_tail') or 'not recorded')[-TAIL:]}
+
+CHECK what needs judgment (the facts above are already posted; repeat them only if you add something):
+1. Every number in the note: printed by a command (above, or a work/ script you rerun)? A rate with no count is not measured.
+2. A "tradable" test or a rate computed only on days already known to be winners (outcome selection).
+3. A return a buyer could not get: a first-hour HIGH, a close used before it happened.
+4. Peeking: a feature built from a bar that was not complete at the decision time.
+5. Counts that disagree with the brief's base rate, or windows that differ between steps.
+6. Many cuts: buckets kept after slicing many features or groups are leads, not findings.
+7. The brief's process: one step per turn, steps in order, both halves, the tradable test before any card.
+8. For a failed code try: why no file (going round the same question, a wrong name, the output cap), and what in
+   its TASK would have prevented it.
+You may rerun a work/ script or use pandas to check a number (the data stops before 2026-11-01): at most 6 commands.
+
+POST at most 3 messages, one JSON object per line in board/outbox.jsonl, keys to, topic, body, refs:
+- to {to}, topic "note": numbered corrections, each naming the file and the number it is about, then what to do next.
+- to ["director"], topic "request": a change to an agent prompt or a limit that would prevent this next time, only if one would.
+- to ["{human}"], topic "request": a change to desk CODE or to a brief (only the human makes those): what, where, why,
+  with the evidence. Only if needed.
+If everything was fine, post one short note saying what you checked. Each body at most 2000 characters.
+"""

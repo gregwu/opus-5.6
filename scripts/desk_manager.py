@@ -497,7 +497,7 @@ def run_agent(role, task, name, extra_env, allow_role=None, allow_args=(), agent
     from apply_allowlist import main as apply
     fd, sbfile = tempfile.mkstemp()
     os.close(fd)
-    _tl.applied, _tl.rejected = [], []
+    _tl.applied, _tl.rejected, _tl.log = [], [], None
     _tl.run = (slot_home(getattr(_tl, "slot", 0)), time.time())   # where and when: scripts/transcripts.py finds the session
     env = dict(os.environ, LOCAL_AGENT_SANDBOX_FILE=sbfile, LOCAL_AGENT_DATA_BEFORE=EXAM, HERMES_HOME=slot_home(getattr(_tl, "slot", 0)),
                PATH=os.path.expanduser("~/.local/bin") + ":/usr/local/bin:/usr/bin:/bin", **extra_env)
@@ -507,6 +507,7 @@ def run_agent(role, task, name, extra_env, allow_role=None, allow_args=(), agent
             r = subprocess.run([os.path.join(ROOT, "scripts", "local_agent.sh"), role, task], cwd=ROOT, env=env,
                                capture_output=True, text=True, timeout=AGENT_TIMEOUT)
         sandbox = open(sbfile).read().strip()
+        _tl.log = sandbox + ".log" if sandbox else None   # local_agent.sh's transcript: kept after the sandbox goes
     except subprocess.TimeoutExpired:
         return False, "agent timed out"
     finally:
@@ -943,10 +944,10 @@ def step(st, action, name):
         st["agent_runs"] += len(team)
         out = run_parallel(slots[:len(team)], lambda idx, k: run_agent(
             team[idx][1], task, name, team[idx][2], allow_role="code" if team[idx][1] != "quant" else "quant",
-            agent=team[idx][0] if team[idx][1] != "quant" else None) + (list(_tl.applied),))
+            agent=team[idx][0] if team[idx][1] != "quant" else None) + (list(_tl.applied), getattr(_tl, "log", None)))
         notes, winner = [], None
         for (who, _, _), o in zip(team, out):
-            ok, msg, applied = o if isinstance(o, tuple) else (False, f"crashed: {o}", [])
+            ok, msg, applied, _ = o if isinstance(o, tuple) else (False, f"crashed: {o}", [], None)
             applied = [p for p in applied if p.startswith("backtests/")]   # a board message alone is not a rule
             beaten = not applied and "rules are never overwritten" in msg and os.path.exists(rule_file)
             if applied:
@@ -959,6 +960,8 @@ def step(st, action, name):
             st["agent_runs"] -= len(team)
             event(st, name, "code run interrupted by a stop: not counted")
             return
+        if not winner:
+            check_code_try(st, name, i["tries"], team, out)
         i["coder"] = winner or team[0][0]
         i.pop("priority", None)
         if winner and os.path.exists(rule_file):
@@ -1286,6 +1289,11 @@ def dispatch(st):
             start_job(st, "early review", early["card"], lambda q=early: run_early_review(st, q), agent="skeptic")
             started += 1
             continue
+        mon = monitor_due(st, today)
+        if mon:   # no room needed: it posts on the board only and starts no idea
+            start_job(st, "monitor", mon["name"], lambda q=mon: run_monitor(st, q), idea=False, agent="monitor")
+            started += 1
+            continue
         if "director" not in busy_names() and director_due(st, today):
             start_job(st, "director", "director", lambda: run_director(st, today), idea=False)
             started += 1
@@ -1366,6 +1374,92 @@ def run_early_review(st, q):
     event(st, q["card"], f"early review for {q['from']}: {msg}")
 
 
+MONITOR_PER_DAY = 24   # monitor runs a day (they count in MAX_AGENT_RUNS too)
+MONITOR_QUEUE = 5      # reviews waiting at most: older work is not worth a late review
+
+
+def read_text(path, limit=None):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            t = f.read()
+    except OSError:
+        return ""
+    return t[-limit:] if limit else t
+
+
+def queue_monitor(st, item):
+    """Queue a monitor review (kind ensemble|code, name, what, event, desk, notes, printed, log_tail, agent)."""
+    q = st.setdefault("monitor_queue", [])
+    if any(x["kind"] == item["kind"] and x["name"] == item["name"] for x in q):
+        return   # one review per name at a time: the newer work replaces the older
+    if len(q) >= MONITOR_QUEUE:
+        event(st, item["name"], f"monitor queue full ({MONITOR_QUEUE}): {item['what']} not reviewed")
+        return
+    st["monitor_seq"] = st.get("monitor_seq", 0) + 1
+    q.append(dict(item, id=st["monitor_seq"]))
+
+
+def monitor_due(st, today):
+    """The oldest queued review whose subject isn't running now, within the monitor's daily runs. None if none."""
+    import desk_agents as DA
+    if "monitor" in {v.get("agent") for v in _slots.values()}:
+        return None   # one at a time
+    if DA.runs_today(st, "monitor", today) >= MONITOR_PER_DAY:
+        return None
+    return next((q for q in st.get("monitor_queue", []) if q["name"] not in busy_names()), None)
+
+
+def run_monitor(st, q):
+    """The monitor agent reads one turn or code try and posts corrections on the board (allowlist role 'review')."""
+    import board, desk_agents as DA, turn_checks as TC
+    st["agent_runs"] += 1
+    st["monitor_queue"] = [x for x in st.get("monitor_queue", []) if x["id"] != q["id"]]
+    ok, msg = run_agent("monitor", TC.monitor_task(q, board.HUMAN), q["name"],
+                        {"MAX_TURNS": "12", "LOCAL_AGENT_TOOLS": "terminal,file"}, allow_role="review", agent="monitor")
+    DA.record_run(st, "monitor", "monitor", ok, name=q["name"], note=msg)
+    event(st, q["name"], f"monitor review of {q['what']}: {msg}")
+
+
+def check_ensemble_turn(st, name, turn, old_memory, msg):
+    """Plain-code facts about the turn that just ended, on the board at once; then the monitor reads it."""
+    import board, ensembles as EN, transcripts, turn_checks as TC
+    base = os.path.join(ROOT, "ensembles", name)
+    notes = [p for p in _tl.applied if "/notes/" in p]
+    note_text = "\n".join(read_text(os.path.join(ROOT, p)) for p in notes)
+    try:
+        printed = transcripts.printed_numbers(*_tl.run)
+    except Exception as e:
+        printed = [f"(not read: {type(e).__name__})"]
+    s = EN.load_state(name, ROOT)
+    body, question, s["checks"] = TC.ensemble_findings(
+        name, turn, _tl.applied, _tl.rejected, note_text, old_memory, read_text(os.path.join(base, "memory.md")),
+        read_text(os.path.join(base, "brief.md")), printed, s.get("checks"), board.HUMAN)
+    EN.save_state(name, s, ROOT)
+    if body:
+        board.safe_post(board.DESK, [name], "note", body, notes[:5], root=ROOT)
+    if question:
+        board.safe_post(board.DESK, [board.HUMAN], "question", question, [f"ensembles/{name}/brief.md"], root=ROOT)
+    queue_monitor(st, {"kind": "ensemble", "name": name, "what": f"ensemble {name} turn {turn}", "event": msg,
+                       "desk": body, "notes": notes, "printed": "\n---\n".join(printed),
+                       "log_tail": read_text(_tl.log, TC.TAIL) if getattr(_tl, "log", None) else ""})
+
+
+def check_code_try(st, name, try_no, team, out):
+    """A code try that wrote no rule file: plain-code facts from each copy's transcript, then the monitor reads it."""
+    import board, turn_checks as TC
+    for (who, _, _), o in zip(team, out):
+        if not isinstance(o, tuple) or stopped_by_signal(o[1]):
+            continue
+        log_text = read_text(o[3]) if o[3] else ""
+        body = TC.code_findings(name, try_no, log_text)
+        to = [who, board.HUMAN] if who != "quant" else [board.HUMAN]
+        board.safe_post(board.DESK, to, "note", body, [f"ideas/{name}.md"], root=ROOT)
+        queue_monitor(st, {"kind": "code", "name": name, "what": f"code try {try_no} on {name} by {who}",
+                           "event": o[1], "desk": body, "agent": who if who != "quant" else None,
+                           "log_tail": log_text[-TC.TAIL:]})
+        break   # one review per try: the copies had the same task
+
+
 def ensemble_due(st, today):
     """The open ensemble (within max_ensembles) whose turn is due and that isn't running now, oldest turn first."""
     import board, ensembles as EN
@@ -1373,7 +1467,8 @@ def ensemble_due(st, today):
     ens = EN.all_ensembles(ROOT)
     cap = limits_all().get("max_ensembles", 3)
     names = EN.open_names(ROOT, limit=cap) if cap else []
-    due = [n for n in names if n not in busy_names()
+    held = {q["name"] for q in st.get("monitor_queue", []) if q["kind"] == "ensemble"}
+    due = [n for n in names if n not in busy_names() and n not in held   # its last turn is read first
            and EN.is_due(n, ens[n], st["ideas"], [m["id"] for m in board.inbox(n, 50, msgs=msgs)], today)]
     return min(due, key=lambda n: ((ens[n]["state"].get("turns") or [""])[-1], n)) if due else None
 
@@ -1401,6 +1496,7 @@ def run_ensemble_turn(st, name, today):
     s.setdefault("turns", []).append(dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
     s["seen"] = seen
     EN.save_state(name, s, ROOT)
+    old_memory = read_text(os.path.join(ROOT, "ensembles", name, "memory.md"))
     # the task already carries the board block: run_agent adds it only when agent= is given, so post via allow_args
     ok, msg = run_agent(lead["path"], task, name, agent_env(lead["meta"], firecrawl_up()), allow_role="ensemble",
                         allow_args=("--agent", name))
@@ -1411,6 +1507,8 @@ def run_ensemble_turn(st, name, today):
     EN.save_state(name, s, ROOT)
     DA.record_run(st, name, "ensemble", ok, cards=new, note=msg)
     event(st, f"{name} (ensemble turn {len(s['turns'])})", f"{msg}; new cards: {', '.join(new) or 'none'}")
+    if not stopped_by_signal(msg):
+        check_ensemble_turn(st, name, len(s["turns"]), old_memory, msg)
     if len(s["turns"]) >= e["meta"]["total_runs"]:
         EN.pause_by_rule(name, f"all {e['meta']['total_runs']} turns used",
                          post=lambda *a: board.safe_post(*a, root=ROOT), root=ROOT)

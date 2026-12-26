@@ -55,3 +55,32 @@ def ran_scorer(home, since, needles=SCORERS):
                 and "Traceback" not in content and "No such file" not in content:
             return True, f"ran the re-score (session {sid})"
     return False, f"ran {len(calls)} re-score command(s) but none printed a score (session {sid})"
+
+
+NUMBERS = ("%", "t=", "n=", "mean", "trades")
+
+
+def printed_numbers(home, since, n=3, chars=700):
+    """The last n terminal outputs of the run's session that look like measurements (they hold a %, t=, n=, mean or
+    trades), newest last, each cut to `chars`. What the agent's own commands printed, not what it said about them."""
+    sid = session_after(home, since)
+    if not sid:
+        return []
+    con = sqlite3.connect(f"file:{os.path.join(home, 'state.db')}?mode=ro", uri=True, timeout=10)
+    try:
+        rows = con.execute("select content from messages where session_id = ? and role = 'tool' order by id desc "
+                           "limit 200", (sid,)).fetchall()
+    finally:
+        con.close()
+    out = []
+    for (content,) in rows:
+        try:
+            text = json.loads(content).get("output") if content else None
+        except (ValueError, TypeError, AttributeError):
+            text = None
+        if isinstance(text, str) and "Traceback" not in text and any(k in text for k in NUMBERS) \
+                and any(ch.isdigit() for ch in text):
+            out.append(text.strip()[-chars:])
+            if len(out) >= n:
+                break
+    return out[::-1]

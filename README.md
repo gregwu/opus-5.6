@@ -140,6 +140,7 @@ flowchart LR
 | Analyst | measures the data, writes notes & cards; leads the ensembles | score its own cards |
 | Coder | turns a card into rule code (copies can race) | score anything |
 | Director | changes ONE agent, limit or ensemble brief per run | edit its own file, the Skeptic or your briefs |
+| Monitor | reads each ensemble turn and failed code try, posts corrections | edit anything but its board messages |
 
 ---
 
@@ -237,6 +238,23 @@ A brief can make the lead do one step per turn, as `premarket_movers` does. Limi
 - `runs_per_day`: 1–16;
 - `total_runs`: 1–100;
 - `stop_after_rejects`: 1–10.
+
+### Turn checks and the Monitor
+
+After every ensemble turn and every code try that wrote no rule file, the desk checks the work in two passes.
+
+1. **Plain code first** ([scripts/turn_checks.py](scripts/turn_checks.py)). It posts facts on the board at once:
+   - a turn that saved no note, quoting the last numbers its commands printed;
+   - the same refusal turn after turn, which becomes a question to you on the 3rd turn;
+   - rates like `~12%` with no count;
+   - more than one step marked done when the brief says one step per turn;
+   - a misspelled card name in a code try's transcript, or a reply past the output cap.
+2. **Then the Monitor** ([.claude/agents/monitor.md](.claude/agents/monitor.md)) reads the work. It looks for numbers nobody printed, tests run only on known winners, returns no buyer gets, peeking, and many cuts. It posts:
+   - corrections to the agent;
+   - prompt or limit changes to the Director;
+   - code or brief changes to you.
+
+   It edits nothing else. It runs one at a time, at most 24 times a day, with up to 5 reviews waiting. An ensemble waits for its review before it takes its next turn.
 
 ```bash
 python3 scripts/ensembles.py list                     # status, turns, rejects in a row

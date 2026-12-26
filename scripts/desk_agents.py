@@ -37,7 +37,7 @@ import datetime as dt, json, os, re
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 GOAL = ("Find an edge: ONE rule that passes practice (t above the luck bar, daily t > 2, at least 100 trades, "
         "no peeking, 0.1% per side), the Skeptic, and its single exam run on data from 2026-11-01 on.")
-LOCKED = {"director", "skeptic", "coach", "quant", "scout"}   # .claude/agents roles + the Director itself
+LOCKED = {"director", "skeptic", "coach", "quant", "scout", "monitor"}   # .claude/agents roles + the Director itself
 KINDS = ("ideas", "code")
 MAX_AGENTS = 8          # ideas + code agents in agents/ (retired ones count: retire before you add)
 MAX_PROMPT_BYTES = 8_000

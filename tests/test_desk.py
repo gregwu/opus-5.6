@@ -681,6 +681,14 @@ class TestBoardAllowlist(TestAllowlist):
         self.assertTrue(any("early review may only post" in r for r in rejected))
         self.assertFalse(os.path.exists(os.path.join(self.repo, "ideas", "sneaky.md")))
 
+    def test_monitor_posts_through_the_review_role(self):
+        import board
+        applied, rejected = self._box([{"to": ["director"], "topic": "request", "body": "add the name check to the task"},
+                                       {"to": ["greg"], "topic": "request", "body": "a brief change"}],
+                                      role="review", name="x1", agent="monitor")
+        self.assertEqual([(m["from"], m["to"]) for m in board.read_all(self.repo)],
+                         [("monitor", ["director"]), ("monitor", ["greg"])])
+
     def test_messages_file_itself_is_not_writable(self):
         import board
         board.post("desk", ["all"], "note", "real", root=self.repo)
@@ -2320,6 +2328,130 @@ class TestLiveFlow(unittest.TestCase):
         self.assertIn('id="live-json"', SP.running_section(now))
         chart = open(os.path.join(ROOT, "opus", "system-flow.html"), encoding="utf-8").read()
         self.assertIn('fetch("status"', chart)                              # same origin as the status page
+
+
+class TestTurnChecks(unittest.TestCase):
+    """scripts/turn_checks.py: the plain-code checks after an ensemble turn or a failed code try, and the monitor
+    agent the desk manager queues after them."""
+
+    def setUp(self):
+        import turn_checks
+        self.TC = turn_checks
+
+    def test_name_typos_find_misspellings_not_other_names(self):
+        log = ("premaster_div_macd_cross " * 5 + "premaster_div_macd_cross__tf5 premarket_div_macd_cross "
+               "_premarket_div_macd_rule market_div_macd_cross premarket_rsi_macd_cross")
+        self.assertEqual(self.TC.name_typos(log, "premarket_div_macd_cross"), [("premaster_div_macd_cross", 6)])
+        self.assertEqual(self.TC.name_typos("premarket_div_macd_cross only", "premarket_div_macd_cross"), [])
+
+    def test_steps_and_unmeasured_rates(self):
+        self.assertEqual(self.TC.steps_done("Step 2 done. Steps 4-6 are done"), {2, 4, 5, 6})
+        self.assertEqual(self.TC.approx_rates("hit rate ~12%\nhit rate 12% (n=40)\n340 of 1000 ~34%"),
+                         ["hit rate ~12%"])
+        self.assertEqual([self.TC.ordinal(k) for k in (1, 2, 3, 4, 11, 22)], ["1st", "2nd", "3rd", "4th", "11th", "22nd"])
+
+    def test_ensemble_findings(self):
+        TC = self.TC
+        brief = "## ONE STEP PER TURN\n1. ...\n"
+        refused = ["ensembles/e/memory.md: memory is append-only: line 3 changed"]
+        body, q, hist = TC.ensemble_findings("e", 7, [], refused, "", "Step 1 done\n", "Step 1 done\n", brief,
+                                             ["mean 0.4% t=2.1 n=300"], None)
+        self.assertIn("saved NO note", body)
+        self.assertIn("mean 0.4% t=2.1 n=300", body)                         # what it printed is quoted
+        self.assertIn("memory is append-only", body)
+        self.assertIsNone(q)
+        for _ in range(2):
+            body, q, hist = TC.ensemble_findings("e", 8, [], refused, "", "", "", "", [], hist)
+        self.assertIn("3rd turn in a row", body)
+        self.assertIn("python scripts/ensembles.py pause e", q)               # the third time: your question
+        body, q, hist = TC.ensemble_findings("e", 9, ["ensembles/e/notes/n.md"], [], "rate ~20%\nStep 2 done",
+                                             "Step 1 done\n", "Step 1 done\nStep 3 done\n", brief, [], hist)
+        self.assertEqual(hist["streak"]["memory"], 0)                        # the streak ends
+        self.assertIn("Not measured", body)
+        self.assertIn("marks steps 2, 3 done", body)
+        self.assertIn("the next is step 2", body)
+        body, q, hist = TC.ensemble_findings("e", 10, ["ensembles/e/notes/n.md"], [], "rate 20% (n=50)\nStep 2 done",
+                                             "Step 1 done\n", "Step 1 done\nStep 2 done\n", brief, [], hist)
+        self.assertIsNone(body)                                              # a clean turn posts nothing
+
+    def test_code_findings_and_monitor_task(self):
+        TC = self.TC
+        log = "premaster_div_macd_cross\n" * 3 + "Response remained truncated after 4 continuation attempts\n"
+        body = TC.code_findings("premarket_div_macd_cross", 2, log)
+        self.assertIn("'premaster_div_macd_cross' (3x)", body)
+        self.assertIn("output cap", body)
+        t = TC.monitor_task({"kind": "ensemble", "name": "e", "what": "ensemble e turn 3", "event": "applied x",
+                             "desk": body, "notes": ["ensembles/e/notes/n.md"], "printed": "t=1.2"})
+        self.assertIn("ensembles/e/notes/n.md", t)
+        self.assertIn('to ["e"]', t)
+        self.assertIn("board/outbox.jsonl", t)
+        t = TC.monitor_task({"kind": "code", "name": "c", "what": "code try 1", "agent": "coder"})
+        self.assertIn('to ["coder"]', t)
+
+    def test_manager_runs_the_checks_and_queues_the_monitor(self):
+        import desk_manager as M, board, transcripts as TR, ensembles as EN
+        saved = (M.ROOT, TR.printed_numbers)
+        with tempfile.TemporaryDirectory() as d:
+            make_ensemble(d, "ens_a")
+            with open(os.path.join(d, "ensembles", "ens_a", "memory.md"), "w") as f:
+                f.write("Step 1 done\n")
+            M.ROOT, TR.printed_numbers = d, (lambda home, since: ["n=12 mean 0.3%"])
+            M._tl.applied, M._tl.rejected, M._tl.log, M._tl.run = [], [], None, ("h", 0)
+            try:
+                st = {"ideas": {}, "events": [], "agent_runs": 0, "agent_log": []}
+                M.check_ensemble_turn(st, "ens_a", 4, "Step 1 done\n", "applied nothing")
+                msgs = board.read_all(d)
+                self.assertEqual((msgs[0]["from"], msgs[0]["to"], msgs[0]["topic"]), ("desk", ["ens_a"], "note"))
+                self.assertIn("n=12 mean 0.3%", msgs[0]["body"])
+                self.assertEqual([q["name"] for q in st["monitor_queue"]], ["ens_a"])
+                self.assertIn("streak", EN.load_state("ens_a", d)["checks"])
+                M.check_ensemble_turn(st, "ens_a", 5, "", "applied nothing")
+                self.assertEqual(len(st["monitor_queue"]), 1)                   # one review per name at a time
+                self.assertIsNone(M.ensemble_due(st, "2026-12-26"))             # held until the monitor read it
+                M._slots.clear()
+                self.assertEqual(M.monitor_due(st, "2026-12-26")["name"], "ens_a")
+                M._slots[0] = {"action": "monitor", "name": "x", "agent": "monitor", "idea": False}
+                self.assertIsNone(M.monitor_due(st, "2026-12-26"))              # one at a time
+                M._slots.clear()
+                st["agent_log"] = [{"agent": "monitor", "at": "2026-12-26T01:00:00+00:00"}] * M.MONITOR_PER_DAY
+                self.assertIsNone(M.monitor_due(st, "2026-12-26"))              # the daily cap
+                for k in range(M.MONITOR_QUEUE + 2):
+                    M.queue_monitor(st, {"kind": "code", "name": f"c{k}", "what": "w"})
+                self.assertEqual(len(st["monitor_queue"]), M.MONITOR_QUEUE)
+            finally:
+                M.ROOT, TR.printed_numbers = saved
+                M._slots.clear()
+
+    def test_failed_code_try_posts_the_typo_and_queues_the_monitor(self):
+        import desk_manager as M, board
+        saved = M.ROOT
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "sb.log")
+            with open(log, "w") as f:
+                f.write("open ideas/premaster_div_macd_cross.md\n" * 4)
+            M.ROOT = d
+            try:
+                st = {"ideas": {}, "events": []}
+                team = [("coder", "agents/coder.md", {}), ("coder2", "agents/coder2.md", {})]
+                out = [(False, "agent exit 143 []", [], None), (False, "applied nothing", [], log)]
+                M.check_code_try(st, "premarket_div_macd_cross", 1, team, out)
+                msgs = board.read_all(d)
+                self.assertEqual(len(msgs), 1)
+                self.assertEqual(msgs[0]["to"], ["coder2", "greg"])               # the stopped copy is skipped
+                self.assertIn("premaster_div_macd_cross", msgs[0]["body"])
+                self.assertEqual(st["monitor_queue"][0]["agent"], "coder2")
+            finally:
+                M.ROOT = saved
+
+    def test_monitor_agent_is_locked_and_read_only(self):
+        import desk_agents as DA
+        self.assertIn("monitor", DA.LOCKED)
+        with open(os.path.join(ROOT, ".claude", "agents", "monitor.md"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("ONLY board/outbox.jsonl", text)
+        tools = next(l for l in text.splitlines() if l.startswith("tools:"))
+        self.assertNotIn("Edit", tools)                                      # no edit tools
+        self.assertNotIn("Write", tools)
 
 
 if __name__ == "__main__":
