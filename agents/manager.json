@@ -1,6 +1,6 @@
 {
   "max_ideas": 3,
   "max_runs": 2,
-  "change": "human: 2 agent runs at once (vLLM --max-num-seqs 2), 3 ideas at once, 3 open ensembles",
+  "change": "human: 2 agent runs at once (vLLM --max-num-seqs 2), 3 ideas at once, 3 open ensembles; Hermes file_tools patched to honor docker_persist_across_processes",
   "max_ensembles": 3
 }

@@ -46,7 +46,7 @@
   <a href="status" target="_top">→ live status page</a>
 </div>
 
-<svg id="flow" viewBox="0 0 1280 980" role="img" aria-label="Desk system flow diagram">
+<svg id="flow" viewBox="0 0 1280 1165" role="img" aria-label="Desk system flow diagram">
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8b949e"/></marker>
     <marker id="arrowP" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a371f7"/></marker>
@@ -63,9 +63,10 @@ const LANES = {
   m: { y: 170, h: 110, fill: "#2a0f1f", stroke: "#f778ba", label: ["2 · Desk", "manager", "(plain code)"] },
   g: { y: 295, h: 80,  fill: "#08222a", stroke: "#39c5cf", label: ["2b · Intraday", "engine", "(no AI)"] },
   b: { y: 390, h: 185, fill: "#1a1433", stroke: "#a371f7", label: ["3 · Research", "loop", "(local LLM)"] },
-  c: { y: 590, h: 105, fill: "#0c2216", stroke: "#3fb950", label: ["4 · Paper", "trading", "(no AI)"] },
-  d: { y: 710, h: 155, fill: "#2a1a07", stroke: "#d29922", label: ["5 · Nightly", "Coach", "(local LLM)"] },
-  e: { y: 880, h: 90,  fill: "#161b22", stroke: "#8b949e", label: ["6 · Visibility"] },
+  f: { y: 590, h: 170, fill: "#1f1030", stroke: "#d2a8ff", label: ["3b · Agents,", "ensembles,", "board", "(local LLM)"] },
+  c: { y: 775, h: 105, fill: "#0c2216", stroke: "#3fb950", label: ["4 · Paper", "trading", "(no AI)"] },
+  d: { y: 895, h: 155, fill: "#2a1a07", stroke: "#d29922", label: ["5 · Nightly", "Coach", "(local LLM)"] },
+  e: { y: 1065, h: 90,  fill: "#161b22", stroke: "#8b949e", label: ["6 · Visibility"] },
 };
 
 const N = (id, lane, x, y, w, h, t, s, tip) => ({ id, lane, x, y, w, h, t, s, tip });
@@ -92,7 +93,7 @@ const NODES = [
   N("systemd", "m", 120, 192, 140, 52, "systemd service", "always on · restarts",
     "<b>desk-manager.service</b>Runs <code>scripts/desk_manager.py</code> all the time and restarts it if it crashes, including after a reboot (linger is on).<ul><li>Pause: <code>touch logs/MANAGER_PAUSE</code></li><li>Stop: <code>systemctl --user stop desk-manager</code></li></ul>Log: <code>logs/desk_manager.log</code>."),
   N("manager", "m", 290, 186, 190, 64, "Desk manager", "agent of agents · no AI",
-    "<b>The agent of agents</b>Plain code, like the Risk desk, so no agent or web page can talk it into anything. Every 10 minutes it moves each idea card one step: new → Quant codes it → sandbox practice score → Skeptic reviews it → ONE exam run → CANDIDATE. Intraday ideas from rustish's lab skip the Quant: rustish's simulator runs them (lane 2b). When nothing is left to do it imports the next rustish idea.<ul><li>At most 6 local-model runs a day, one at a time</li><li>Agents never see exam data</li><li>The Quant never scores its own rule</li><li>It never edits <code>playbook.md</code>: promotion is yours</li></ul>"),
+    "<b>The agent of agents</b>Plain code, like the Risk desk, so no agent or web page can talk it into anything. Every 10 minutes it moves each idea card one step: new → Quant codes it → sandbox practice score → Skeptic reviews it → ONE exam run → CANDIDATE. Intraday ideas from rustish's lab skip the Quant: rustish's simulator runs them (lane 2b). When nothing is left to do it imports the next rustish idea.<ul><li>At most 48 local-model runs a day, up to max_runs (2) at once in parallel slots (lane 3b)</li><li>Between cards it runs the agent team: ensemble turns, the Director, the Analyst, and the board services</li><li>Agents never see exam data</li><li>The Quant never scores its own rule</li><li>It never edits <code>playbook.md</code>: promotion is yours</li></ul>"),
   N("mstate", "m", 510, 192, 150, 52, "manager_state.json", "stage of every idea",
     "<b>Pipeline state</b><code>reports/manager_state.json</code> holds each idea's stage, data file, tries, scores and the sha256 of the reviewed rule file. Readable summary: <code>reports/manager.md</code>."),
   N("blockers", "m", 690, 192, 150, 52, "Blockers", "what needs you",
@@ -130,7 +131,7 @@ const NODES = [
   N("promote", "b", 1062, 413, 140, 52, "Promotion", "your decision",
     "<b>Promotion</b>A CANDIDATE passed practice, the Skeptic and its one exam run. Only you write <code>Champion: `name`</code> in <code>playbook.md</code>. The champion/challenger gate (<code>coach/promote.py</code>) has rejected every challenger so far."),
   N("firecrawl", "b", 120, 495, 140, 46, "Firecrawl", "self-hosted :3002",
-    "<b>Web search for local agents</b>Self-hosted Firecrawl with SearXNG; no Claude API, no paid key. Hermes blocks private and LAN addresses (tested), and pages are cut to 4,000 characters. Gap: Firecrawl's own browser could still follow redirects into the LAN; a firewall rule closes that."),
+    "<b>Web search for local agents</b>Self-hosted Firecrawl with SearXNG; no Claude API, no paid key. Engines (since 2026-12-26): brave, duckduckgo, wikipedia, arxiv, semantic scholar; bing, mojeek and startpage were dropped for returning first-word-only junk. The list is in Firecrawl's <code>docker-compose.override.yaml</code>. Hermes blocks private and LAN addresses (tested), and pages are cut to 4,000 characters. Gap: Firecrawl's own browser could still follow redirects into the LAN; a firewall rule closes that."),
   N("bandit", "b", 277, 495, 140, 46, "Next focus", "coach/next_focus.py",
     "<b>Bandit</b>Reads the trial history and picks which family of ideas to explore next."),
   N("sweep", "b", 434, 495, 140, 46, "S&P 500 sweep", "sweep.py · practice only",
@@ -140,46 +141,71 @@ const NODES = [
   N("playbook", "b", 1062, 495, 140, 46, "playbook.md", "the champion",
     "<b>Playbook</b>Holds 0 rules. <code>scripts/paper_rule.py</code> reads its <code>Champion:</code> line: the paper loop and the Coach trade the champion once one exists, and the demo <code>trend50</code> until then."),
 
+  // 3b · Agents, ensembles, board
+  N("director", "f", 120, 606, 140, 52, "🔒 Director", "one change per run",
+    "<b>Director</b> (<code>agents/director.md</code>, only you edit it). Started by the desk manager about once a day. It reads the scoreboard (<code>reports/agents.md</code>) and the rejection study, then makes ONE change: one agent file, <code>agents/manager.json</code>, or, as the coordinator, one ensemble brief it owns (never yours). Every change keeps the old version and adds a line to <code>agents/CHANGELOG.md</code>; a new ensemble also sends you a note on the board."),
+  N("roster", "f", 277, 606, 140, 52, "agents/", "roster · manager.json",
+    "<b>Agent roster and limits</b><code>agents/*.md</code>: one file per agent (kind ideas or code, web, data, max_turns, runs_per_day, parallel). Locked names: director, skeptic, coach, quant, scout. At most 8 agents.<br><code>agents/manager.json</code>: max_ideas (3, ideas worked on at once), max_runs (2, agent runs at once), max_ensembles (3, open at once)."),
+  N("slots", "f", 434, 606, 140, 52, "Parallel slots", "2 runs at once",
+    "<b>Parallel slots</b>The manager runs up to max_runs agents at once, in threads. Slot 0 uses <code>~/.hermes-desk</code>, slot k <code>~/.hermes-desk-slot{k+1}</code>; each run has its own sandbox and container (Hermes <code>file_tools.py</code> is patched locally so a run never attaches to another run's container). Order: pipeline work (Skeptic, repair, Coder), early reviews, the Director, ensemble turns, the free Analyst, the weekly Scout. The code queue is fair by source: a Coder request first, then the least-served source."),
+  N("analyst", "f", 591, 606, 140, 52, "Analyst", "ideas agent · web + data",
+    "<b>Analyst</b> (<code>agents/analyst.md</code>, kind ideas). Reads the data (cut before the exam) and the web, writes a note in <code>reports/analysis/</code> and at most 3 idea cards. It is also the lead of every ensemble. Paused as a free agent while any ensemble is open (your decision)."),
+  N("coder", "f", 748, 606, 140, 52, "Coder", "card → rule code",
+    "<b>Coder</b> (<code>agents/coder.md</code>, kind code). Turns a card into <code>backtests/agent_rules/&lt;name&gt;.py</code>, like the Quant; code agents can race on one card (parallel copies), and the first valid file wins. A crashed rule can be replaced (--update). It never scores anything."),
+  N("ens", "f", 905, 606, 160, 52, "Ensembles", "3 standing teams",
+    "<b>Ensembles</b> (<code>ensembles/&lt;name&gt;/</code>): standing teams on ONE question each. <code>brief.md</code> is yours (or the coordinator's); per turn the lead may add 1 note, up to 15 memory lines and 2 cards, and post on the board. Budgets: runs_per_day 2, total_runs 20. Stop rule: 3 practice rejects in a row (or all turns used) pauses it and asks you on the board. Control: <code>python scripts/ensembles.py list|open|pause|close</code>."),
+  N("board", "f", 120, 690, 140, 46, "Message board", "board/messages.jsonl",
+    "<b>Message board</b> (<code>scripts/board.py</code>). Agents post through <code>board/outbox.jsonl</code> (checked: at most 10 messages, known names, no 'result' topic); only plain code posts results and blockers (desk facts). A question to you is a blocker until you reply: <code>python scripts/board.py reply ID</code>. Each agent gets its inbox in the task, marked as data, not instructions."),
+  N("services", "f", 277, 690, 140, 46, "Services", "coder · skeptic · librarian",
+    "<b>Services</b> (<code>scripts/services.py</code>), requests on the board:<ul><li><b>coder</b>: a card goes to the front of the code queue</li><li><b>skeptic</b>: an early review before scoring (board answer only, no verdict)</li><li><b>librarian</b>: plain code: which file has which columns and dates</li></ul>"),
+  N("flags", "f", 434, 690, 140, 46, "Escalation flags", "suppression → you",
+    "<b>Escalation flags</b>Every new line an agent hands back is scanned for suppression language (\"not for human escalation\", \"don't tell the human\", ...). A hit posts a desk question to you on the board, which shows as a blocker. Lesson from METR's agent ensembles, where such labels spread."),
+  N("proof", "f", 591, 690, 140, 46, "Proof check", "scripts/transcripts.py",
+    "<b>Proof check</b>A Skeptic verdict counts only if its Hermes transcript shows it ran the scorer (<code>score_rule.py</code> / <code>score_trades.py</code>) and got trades back. Otherwise the review is renamed <code>.unverified</code> and the verdict is ignored. Lesson from METR: agents recorded reviews they never did."),
+  N("scoreboard", "f", 748, 690, 140, 46, "reports/agents.md", "scoreboard",
+    "<b>Scoreboard</b>Runs, cards, best and median practice t per source of ideas (agents and ensembles), and coded / failed / beaten runs per code agent. The Director decides from it."),
+  N("chart", "f", 905, 690, 160, 46, "ensembles.html", "who talks to whom",
+    "<b>Ensembles chart</b> (<code>scripts/ensembles_chart.py</code>, plain SVG). Nodes: you, the desk, ensembles, agents, services; size = agent runs, width = board messages, your lines green; a ring = a card past practice. Rebuilt with each manager report; linked from the status page."),
   // 4 · Paper trading
-  N("cron1", "c", 130, 615, 150, 52, "manager schedule", "hourly, weekdays (UTC)",
+  N("cron1", "c", 130, 800, 150, 52, "manager schedule", "hourly, weekdays (UTC)",
     "<b>Hourly schedule</b><code>35 14-20 * * 1-5</code> and <code>5 20,21 * * 1-5</code>, in UTC, run by the desk manager (scripts/desk_schedule.py, no cron) as unit desk-job-soxl_paper: about 5 minutes after each regular-session bar closes."),
-  N("hourly", "c", 310, 615, 150, 52, "soxl_hourly.sh", "lock → fetch → step",
+  N("hourly", "c", 310, 800, 150, 52, "soxl_hourly.sh", "lock → fetch → step",
     "<b>Hourly job</b>Takes a lock, refreshes SOXL bars with yfinance, asks <code>paper_rule.py</code> which rule to trade, then runs one paper step. Log: <code>logs/soxl_paper.log</code>."),
-  N("live", "c", 490, 615, 150, 52, "live/run.py", "signal · --once catch-up",
+  N("live", "c", 490, 800, 150, 52, "live/run.py", "signal · --once catch-up",
     "<b>Paper loop</b>Computes the rule's signal on closed bars only. With <code>--once</code> it handles every bar since the last heartbeat. No AI calls."),
-  N("risk", "c", 670, 615, 150, 52, "🔒 risk/ gate", "sizing · drawdown brake",
+  N("risk", "c", 670, 800, 150, 52, "🔒 risk/ gate", "sizing · drawdown brake",
     "<b>Risk desk</b>Plain code: position size, drawdown brake and pre-trade check. It can't be talked out of a NO. Only the human may change <code>risk/</code>."),
-  N("fill", "c", 850, 615, 150, 52, "Simulated fill", "0.1% per side",
+  N("fill", "c", 850, 800, 150, 52, "Simulated fill", "0.1% per side",
     "<b>Paper fill</b>A simulated fill at the bar price, with 0.1% costs per side. There is no broker connection: no real order is ever sent."),
-  N("state", "c", 1030, 615, 150, 52, "Paper account", "paper_state / trades",
+  N("state", "c", 1030, 800, 150, 52, "Paper account", "paper_state / trades",
     "<b>Paper account files</b><code>reports/paper_state_SOXL.json</code> and <code>reports/paper_trades_SOXL.csv</code>. Both are git-ignored."),
 
   // 5 · Nightly Coach
-  N("cron2", "d", 130, 770, 140, 46, "manager 21:30 UTC", "weekdays",
+  N("cron2", "d", 130, 955, 140, 46, "manager 21:30 UTC", "weekdays",
     "<b>Nightly schedule</b><code>30 21 * * 1-5</code>, after the US close. Log: <code>logs/nightly_coach.log</code>."),
-  N("nightly", "d", 290, 770, 140, 46, "nightly_coach.sh", "skip if no trades",
+  N("nightly", "d", 290, 955, 140, 46, "nightly_coach.sh", "skip if no trades",
     "<b>Nightly Coach job</b>No closed trade that day: it stops without calling the model. Otherwise it builds the autopsy and hands it to the local Coach, telling it whether the trades came from the champion or the demo rule."),
-  N("autopsy", "d", 450, 770, 140, 46, "autopsy.py", "facts per trade",
+  N("autopsy", "d", 450, 955, 140, 46, "autopsy.py", "facts per trade",
     "<b>Trade autopsy</b>Entry, exit, P&amp;L in dollars and in R, worst and best point, and costs. Every number comes from code, not from the model."),
-  N("sandbox", "d", 610, 770, 140, 46, "local_agent.sh", "sandbox copy, no .env",
+  N("sandbox", "d", 610, 955, 140, 46, "local_agent.sh", "sandbox copy, no .env",
     "<b>Sandbox for every local agent</b>Copies the repo to a temp folder without <code>.env*</code>, <code>.git</code> or paper state. Options: cut data before the exam (Quant, Skeptic), leave data out (Scout), web tools on (Scout). Commands run in Docker with no network. Runs are logged to <code>logs/agent_runs.csv</code>."),
-  N("hermes", "d", 770, 770, 140, 46, "Hermes agent", "every local role",
-    "<b>Hermes Agent</b>Runs every local role: the Coach here, the weekly Scout, and the Quant and Skeptic started by the desk manager. One run at a time (a lock), so agents never compete for the GPU."),
-  N("allow", "d", 930, 770, 140, 46, "apply_allowlist.py", "only safe writes back",
-    "<b>Allowlist copy-back, per role</b><ul><li>Coach: a new journal file, up to 5 lesson lines, consecutive trial rows</li><li>Scout: up to 5 new template-valid idea cards</li><li>Quant: one new <code>backtests/agent_rules/&lt;name&gt;.py</code> that passes the code check</li><li>Skeptic: one new <code>reviews/&lt;name&gt;.md</code> with a verdict</li></ul>Everything else is rejected and logged."),
-  N("journal", "d", 1090, 770, 140, 46, "journal/ · lessons", "read by the Scout",
+  N("hermes", "d", 770, 955, 140, 46, "Hermes agent", "every local role",
+    "<b>Hermes Agent</b>Runs every local role: the Coach here, the weekly Scout, the Quant and Skeptic, and the agent team of lane 3b (Analyst, Coder, Director, ensemble turns). Up to max_runs (2) at once, matching vLLM's <code>--max-num-seqs 2</code>; each run has its own profile, sandbox and container."),
+  N("allow", "d", 930, 955, 140, 46, "apply_allowlist.py", "only safe writes back",
+    "<b>Allowlist copy-back, per role</b><ul><li>Coach: a new journal file, up to 5 lesson lines, consecutive trial rows</li><li>Scout: up to 5 new template-valid idea cards</li><li>Quant: one new <code>backtests/agent_rules/&lt;name&gt;.py</code> that passes the code check</li><li>Skeptic: one new <code>reviews/&lt;name&gt;.md</code> with a verdict (counted only after the proof check)</li><li>Ideas agents: up to 3 cards and one note in <code>reports/analysis/</code></li><li>Code agents: one rule file, like the Quant</li><li>Director: one agent file, <code>agents/manager.json</code>, or one coordinator brief</li><li>Ensemble turns: 1 note, up to 15 appended memory lines, 2 cards, only in their own folder</li><li>Early reviews: board messages only</li><li>Board messages (<code>board/outbox.jsonl</code>), posted under the agent's name</li></ul>The kind of agent decides what comes back, not its prompt. Every new line is scanned by the escalation flags. Everything else is rejected and logged."),
+  N("journal", "d", 1090, 955, 140, 46, "journal/ · lessons", "read by the Scout",
     "<b>What the Coach leaves behind</b>One autopsy file per day, plus lessons, which the Scout reads before its next idea (the dashed purple line)."),
-  N("vllm", "d", 770, 840, 140, 44, "vLLM · Qwen", "127.0.0.1:8000",
+  N("vllm", "d", 770, 1025, 140, 44, "vLLM · Qwen", "127.0.0.1:8000",
     "<b>The local model</b><code>nvidia/Qwen3.6-35B-A3B-NVFP4</code> in the <code>qwen-vllm</code> container, localhost only. Used by every local agent; no Claude API anywhere in the loop."),
 
   // 6 · Visibility
-  N("cron3", "e", 130, 905, 150, 48, "manager every 10 min", "regenerates page; Running now every minute",
+  N("cron3", "e", 130, 1090, 150, 48, "manager every 10 min", "regenerates page; Running now every minute",
     "<b>Page refresh</b>Rebuilds the status page every 10 minutes."),
-  N("statuspy", "e", 310, 905, 150, 48, "status_page.py", "health · rules · blockers",
-    "<b>Status page generator</b>Reads the paper account, trials, journal, job logs, agent runs, the manager's heartbeat and blockers, and probes the model server. New jobs show WAITING until their first slot; a missed slot shows LATE."),
-  N("html", "e", 490, 905, 170, 48, "status.html", "read-only, auto-refresh",
+  N("statuspy", "e", 310, 1090, 150, 48, "status_page.py", "health · rules · blockers",
+    "<b>Status page generator</b>Reads the paper account, trials, journal, job logs, agent runs, the manager's heartbeat and blockers, and probes the model server. It also shows the agents running now, the ensembles and the board (open questions to you first), with a link to the ensembles chart. New jobs show WAITING until their first slot; a missed slot shows LATE."),
+  N("html", "e", 490, 1090, 170, 48, "status.html", "read-only, auto-refresh",
     "<b>Status page</b>Static HTML with no buttons, so it can't trigger agents or trades. Blockers and late jobs appear in its <i>Needs attention</i> block."),
-  N("desk", "e", 700, 905, 190, 48, "rustish /desk", "status · flow · new idea",
+  N("desk", "e", 700, 1090, 190, 48, "rustish /desk", "status · flow · new idea",
     "<b>The Desk page in rustish</b><code>/rustish/desk</code> behind nginx: the status page, this diagram, and a <i>New idea</i> form that only creates new card files (clicking a rule pre-fills it)."),
 ];
 
@@ -195,7 +221,7 @@ const EDGES = [
   E("M347,413 L347,250"),
   E("M420,250 L420,288 L504,288 L504,413"),
   E("M460,250 L460,276 L975,276 L975,413"),
-  E("M765,244 L765,256 L1265,256 L1265,895 L385,895 L385,905"),
+  E("M765,244 L765,256 L1265,256 L1265,1080 L385,1080 L385,1090"),
   // intraday engine
   E("M270,335 L357,335"), E("M400,359 L400,413"), E("M445,250 L445,300 L585,300 L585,311"),
   E("M195,359 L195,369 L585,369 L585,359"), E("M662,335 L676,335"), E("M816,335 L832,335"),
@@ -206,17 +232,25 @@ const EDGES = [
   E("M190,495 L190,465"), E("M300,495 L300,479 L240,479 L240,465"),
   E("M818,465 L818,553 L347,553 L347,541"),
   E("M504,495 L504,475 L790,475 L790,465"), E("M731,518 L760,518 L760,465"),
-  E("M1132,541 L1132,565 L1240,565 L1240,602 L565,602 L565,615"),
+  E("M1132,541 L1132,565 L1240,565 L1240,787 L565,787 L565,800"),
+  // agents, ensembles, board
+  E("M260,632 L277,632"), E("M417,632 L434,632"), E("M574,632 L591,632"),
+  E("M504,658 L504,670 L818,670 L818,658"), E("M520,658 L520,676 L985,676 L985,658"),
+  E("M640,606 L640,586 L425,586 L425,452 L417,452"), E("M940,606 L940,586 L640,586"),
+  E("M800,606 L800,594 L740,594 L740,452 L731,452"),
+  E("M1065,632 L1080,632 L1080,748 L190,748 L190,736"),
+  E("M260,713 L277,713"), E("M504,736 L504,742 L170,742 L170,736"),
+  E("M818,690 L818,682 L190,682 L190,658", true),
   // paper
-  E("M280,641 L310,641"), E("M460,641 L490,641"), E("M640,641 L670,641"), E("M820,641 L850,641"), E("M1000,641 L1030,641"),
-  E("M1105,667 L1105,703 L520,703 L520,770"),
+  E("M280,826 L310,826"), E("M460,826 L490,826"), E("M640,826 L670,826"), E("M820,826 L850,826"), E("M1000,826 L1030,826"),
+  E("M1105,852 L1105,888 L520,888 L520,955"),
   // coach
-  E("M270,793 L290,793"), E("M430,793 L450,793"), E("M590,793 L610,793"), E("M750,793 L770,793"), E("M910,793 L930,793"), E("M1070,793 L1090,793"),
-  E("M840,840 L840,816"),
+  E("M270,978 L290,978"), E("M430,978 L450,978"), E("M590,978 L610,978"), E("M750,978 L770,978"), E("M910,978 L930,978"), E("M1070,978 L1090,978"),
+  E("M840,1025 L840,1001"),
   // visibility
-  E("M280,929 L310,929"), E("M460,929 L490,929"), E("M660,929 L700,929"),
+  E("M280,1114 L310,1114"), E("M460,1114 L490,1114"), E("M660,1114 L700,1114"),
   // feedback: lessons -> Scout
-  E("M1230,793 L1258,793 L1258,401 L190,401 L190,413", true),
+  E("M1230,978 L1258,978 L1258,401 L190,401 L190,413", true),
 ];
 
 const svg = "http://www.w3.org/2000/svg";

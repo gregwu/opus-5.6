@@ -110,10 +110,20 @@ flowchart LR
         G -- REJECTED --> BD
         SK[Skills<br/>.claude/skills] -. lesson won 3x .-> S
     end
+    subgraph TEAM["🤖 Around the clock: the agent team (local LLM, run by the desk manager)"]
+        DIR[Director 🔒<br/>one change per run] -. agents · limits · briefs .-> EN[Ensembles + Analyst<br/>one question each, with memory]
+        EN -- idea cards --> CO[Coder<br/>card → rule code]
+        EN <--> BO[(Board<br/>board/messages.jsonl)]
+        BO <--> SV[Services<br/>coder · skeptic · librarian]
+        BO -- questions = blockers --> HU([You])
+    end
+    CO --> B
     W[Deny rules<br/>.claude/settings.json] -. locks .-> RG
 ```
 
 **The loop:** `SCOUT → RULE → BACKTEST → TRIAL LOG → SKEPTIC → PAPER TRADE → COACH → SCOUT`
+
+**Around it:** `DIRECTOR → ENSEMBLES / ANALYST → IDEA CARDS → CODER → BACKTEST`, all talking on the board, two agent runs at once. A Skeptic verdict counts only if its transcript shows it ran the scorer; a question to you is a blocker until you answer. Design: [docs/ensembles.md](docs/ensembles.md); live picture: [opus/system-flow.html](opus/system-flow.html).
 
 | Role | Job | Can never |
 |---|---|---|
@@ -122,6 +132,9 @@ flowchart LR
 | Skeptic | tries to kill every idea | edit anything |
 | Coach | reviews trades, fixes ONE thing | change the risk rules |
 | Risk desk | plain code, no AI | be talked out of a NO |
+| Analyst | measures the data, writes notes & cards; leads the ensembles | score its own cards |
+| Coder | turns a card into rule code (copies can race) | score anything |
+| Director | changes ONE agent, limit or ensemble brief per run | edit its own file, the Skeptic or your briefs |
 
 ---
 
@@ -225,6 +238,11 @@ opus-5.6/
 ├── engine/                    Rust microprice + order gate (+ bench)
 ├── risk/                      Rust + Python risk gate, kill switches (locked)
 ├── live/                      hourly paper loop, no AI calls
+├── agents/                    Analyst · Coder · Director (locked) · manager.json limits · CHANGELOG
+├── ensembles/                 standing teams: brief (yours) · memory · notes
+├── board/                     messages.jsonl: agents, the desk and you (created on first post)
+├── scripts/                   desk manager · board · ensembles · services · allowlist · status page
+├── docs/                      ensembles design and build plans
 ├── reports/                   trials.csv · bandit.json · weekly.md · paper trade log
 ├── journal/                   nightly trade autopsies
 ├── templates/                 idea card · journal entry · weekly review

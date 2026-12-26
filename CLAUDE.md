@@ -26,6 +26,9 @@ NEVER         place real orders, open .env files, edit risk/
 | `live/` | hourly paper loop, kill switches, no AI calls | you, with tests |
 | `reports/` | trials.csv (every try), bandit.json, weekly.md | append only for trials |
 | `journal/` | one trade-autopsy file per day | the Coach |
+| `agents/` | agent prompts (Analyst, Coder, Director), manager.json limits, CHANGELOG | the Director, one change per run; `director.md`: only the human |
+| `ensembles/` | standing teams: brief.md, memory.md, notes/ | brief: the human or the Director as coordinator (never the human's); memory & notes: the ensemble's lead, append-only, through the allowlist |
+| `board/` | messages.jsonl: agents, the desk, the human | agents through board/outbox.jsonl only; results & blockers: plain code |
 | `playbook.md` | rules that survived | the Coach, after promotion |
 | `lessons.md` | what went wrong | the Coach, after the autopsy |
 
