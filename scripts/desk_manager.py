@@ -649,6 +649,12 @@ def score_note(res, data, mode):
 MAX_VARIANTS = 12
 
 
+def stopped_by_signal(msg):
+    """An agent run ended by a stop (restart, shutdown, the human's kill), not by its own failure: the Popen return code
+    -15/-9, or 143/137 when local_agent.sh's own TERM trap exits. Timeouts are reported separately and still count."""
+    return bool(re.search(r"\bagent exit (-15|-9|143|137)\b", msg))
+
+
 def variants_note(name, variants):
     """The Quant's extra instructions for a card with a 'Variants' field (its sweep, fixed before any score)."""
     if not (variants or "").strip():
@@ -897,7 +903,7 @@ def step(st, action, name):
                 winner = who
             DA.record_run(st, who, "code", bool(applied), name=name, note=msg, beaten=beaten)
             notes.append(f"{who}: {'another copy was first' if beaten else msg}")
-        stopped = all(isinstance(o, tuple) and ("agent exit -15" in o[1] or "agent exit -9" in o[1]) for o in out)
+        stopped = all(isinstance(o, tuple) and stopped_by_signal(o[1]) for o in out)
         if stopped and not winner:   # stopped by us (restart/shutdown): not the agents' fault
             i["tries"] -= 1
             st["agent_runs"] -= len(team)

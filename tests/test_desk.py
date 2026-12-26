@@ -2129,6 +2129,14 @@ class TestMinutePanel(unittest.TestCase):
         self.assertIn("never retype it", note)
         self.assertIn("MISSPELLED", note)
 
+    def test_a_stopped_agent_run_is_not_counted_as_a_failed_try(self):
+        # local_agent.sh traps TERM and exits 143, so a kill never showed as -15 and the try counted (2026-12-26)
+        import desk_manager as D
+        for msg in ("agent exit -15 [...]", "agent exit -9 x", "agent exit 143 ['session_id: 1']", "agent exit 137"):
+            self.assertTrue(D.stopped_by_signal(msg), msg)
+        for msg in ("agent exit 1 ['== review']", "agent exit 1430", "applied nothing", "timed out after 3600 s"):
+            self.assertFalse(D.stopped_by_signal(msg), msg)
+
     def test_ensembles_keep_their_work_scripts_but_not_data(self):
         from apply_allowlist import check_ensemble_file
         with tempfile.TemporaryDirectory() as box, tempfile.TemporaryDirectory() as repo:
