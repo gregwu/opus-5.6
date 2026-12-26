@@ -526,7 +526,7 @@ def ensembles_section(root, ideas):
                      str(len(mine)), f"{max(ts):.2f}" if ts else "-", str(s.get("rejects_in_row", 0)),
                      E(pt_text((s.get("turns") or ["never"])[-1]))])
     return ("<h2>Ensembles</h2><p class=m>Standing teams, one question each (ensembles/&lt;name&gt;/brief.md is yours). "
-            "Control: <code>python scripts/ensembles.py list|open|pause|close &lt;name&gt;</code> · "
+            "Control: <code>python scripts/ensembles.py list|open|pause|close|reset-day &lt;name&gt;</code> · "
             "<a href=\"ensembles.html\">who talks to whom (chart)</a></p>"
             + table(["Ensemble", "Status", "Lead", "Turns", "Cards", "Best practice t", "Rejects in a row", "Last turn (PT)"], rows))
 

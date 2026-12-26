@@ -172,7 +172,18 @@ def open_names(root=None, limit=None):
 
 
 def turns_today(state, today):
-    return sum(1 for t in state.get("turns", []) if t[:10] == today)
+    """Turns on this UTC day, after the human's last `reset-day` (day_reset_at). They all still count to total_runs."""
+    since = state.get("day_reset_at", "")
+    return sum(1 for t in state.get("turns", []) if t[:10] == today and t > since)
+
+
+def reset_day(name, root=None, now=None):
+    """The human's reset of today's turn count: earlier turns stay in `turns` (total_runs) but no longer hold back
+    runs_per_day. Returns the reset time."""
+    s = load_state(name, root)
+    s["day_reset_at"] = (now or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
+    save_state(name, s, root)
+    return s["day_reset_at"]
 
 
 def is_due(name, e, ideas, inbox_ids, today):
@@ -324,7 +335,7 @@ def set_status(name, status, root=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="The desk's ensembles")
-    ap.add_argument("cmd", choices=("list", "open", "pause", "close"))
+    ap.add_argument("cmd", choices=("list", "open", "pause", "close", "reset-day"))
     ap.add_argument("name", nargs="?")
     a = ap.parse_args(argv)
     if a.cmd == "list":
@@ -337,6 +348,9 @@ def main(argv=None):
         return
     if not a.name or not os.path.exists(os.path.join(folder(a.name), "brief.md")):
         sys.exit(f"no ensemble {a.name!r}")
+    if a.cmd == "reset-day":
+        print(f"{a.name}: today's turn count reset at {reset_day(a.name)} (total turns unchanged)")
+        return
     set_status(a.name, {"open": "open", "pause": "paused", "close": "closed"}[a.cmd])
     print(f"{a.name}: {a.cmd} done")
 

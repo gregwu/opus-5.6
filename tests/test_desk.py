@@ -2157,6 +2157,22 @@ class TestMinutePanel(unittest.TestCase):
         self.assertTrue(((mins >= 360) & (mins <= 540)).all())                  # 06:00-09:00 PT
         self.assertEqual(int(pt.dt.date.value_counts().max()), 1)               # one trade a day
 
+    def test_reset_day_frees_todays_turns_but_keeps_the_total(self):
+        import ensembles as EN
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "ensembles", "e"))
+            turns = [f"2026-12-26T{h:02d}:00:00+00:00" for h in range(9, 17)]
+            EN.save_state("e", {"turns": turns}, root)
+            self.assertEqual(EN.turns_today(EN.load_state("e", root), "2026-12-26"), 8)
+            EN.reset_day("e", root, now=__import__("datetime").datetime(2026, 12, 26, 20, 30,
+                                                                                    tzinfo=__import__("datetime").timezone.utc))
+            s = EN.load_state("e", root)
+            self.assertEqual(EN.turns_today(s, "2026-12-26"), 0)
+            self.assertEqual(len(s["turns"]), 8)                                 # total_runs still sees all 8
+            s["turns"].append("2026-12-26T20:31:00+00:00")
+            self.assertEqual(EN.turns_today(s, "2026-12-26"), 1)                 # turns after the reset count again
+            self.assertEqual(EN.turns_today(s, "2026-12-27"), 0)
+
     def test_a_stopped_agent_run_is_not_counted_as_a_failed_try(self):
         # local_agent.sh traps TERM and exits 143, so a kill never showed as -15 and the try counted (2026-12-26)
         import desk_manager as D
