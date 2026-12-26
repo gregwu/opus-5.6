@@ -164,7 +164,7 @@ def engine_rows(ideas):
 AGENT_PROC = re.compile(r"^\S*bash \S*scripts/local_agent\.sh \w+")   # the script itself, not a command that names it
 
 
-STEP_LIMIT_MIN = {"quant": 60, "skeptic": 60, "practice": 240, "exam": 240}   # the manager's own timeouts
+STEP_LIMIT_MIN = {"quant": 60, "skeptic": 60, "scout": 60, "practice": 240, "exam": 240}   # the manager's own timeouts
 
 
 def manager_health(now, beat, unit_state, current):
@@ -223,8 +223,10 @@ def eta(now, started, typical):
 
 
 def hm(minutes):
-    """2 h 25 min · 40 min · 3 h"""
-    h, m = divmod(max(1, round(minutes)), 60)
+    """2 h 25 min · 40 min · 3 h · 25 s (under a minute)"""
+    if minutes < 1:
+        return f"{max(0, int(minutes * 60))} s"
+    h, m = divmod(round(minutes), 60)
     return f"{h} h {m} min" if h and m else f"{h} h" if h else f"{m} min"
 
 
@@ -239,10 +241,17 @@ def running_now(now, state, procs, fill_lock_pid_alive, fill_log, typical=None, 
     typical = typical or {}
     rows = []
     cur = state.get("current")
+    pace = state.get("pace")
+    if not cur and pace:   # between passes: say whether the manager is busy or idle, and when it looks again
+        nxt = dt.datetime.fromisoformat(pace["next"])
+        left = (nxt - now).total_seconds()
+        when = "any moment" if left <= 5 else f"in ~{hm(left / 60)}" if left >= 60 else f"in ~{int(left)} s"
+        rows.append(["Desk manager", "busy: between steps" if pace.get("busy") else "idle: nothing to do right now",
+                     "", f"next pass {when}"])
     if cur:
         since = dt.datetime.fromisoformat(cur["since"])
         rows.append(["Desk manager step", f"{cur['action']} · {cur['name']}",
-                     f"{fmt(since)} ({hm((now - since).total_seconds() / 60)})",
+                     f"{since:%H:%M:%S} UTC ({hm((now - since).total_seconds() / 60)})",
                      eta(now, since, typical.get(cur["action"]))])   # quant / skeptic: the agent's typical run
     for pid, secs, args in procs:
         started = now - dt.timedelta(seconds=secs)
@@ -256,9 +265,20 @@ def running_now(now, state, procs, fill_lock_pid_alive, fill_log, typical=None, 
             spec = re.search(r"--spec \S*?([A-Za-z0-9_.-]+)\.json", args)
             uni = re.search(r"--universe (\S+)", args)
             fill = "--prefetch-only" in args
+            name = spec.group(1) if spec else "?"
+            if name == "spec" and cur:   # the manager's container always mounts the spec as /desk/spec.json
+                name = cur["name"]
             rows.append([f"rustish engine ({'cache fill' if fill else 'engine run'})",
-                         f"{spec.group(1) if spec else '?'} · {uni.group(1) if uni else '?'}", hm(secs / 60),
+                         f"{name} · {uni.group(1) if uni else '?'}", hm(secs / 60),
                          "one spec of the fill below" if fill else "not measured"])
+    ev = (state.get("events") or [])[-1:]
+    if ev and (cur or pace):   # the manager's latest finished step or event, e.g. a score and its verdict
+        m = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)Z (.*)", ev[0])
+        if m:
+            t = dt.datetime.fromisoformat(m.group(1)).replace(tzinfo=dt.timezone.utc)
+            text = m.group(2)
+            rows.append(["Last done", text if len(text) <= 160 else text[:157] + "…",
+                         f"{hm(max(0.0, (now - t).total_seconds()) / 60)} ago", ""])
     if fill_lock_pid_alive:
         done, total, current = fill_progress(fill_log)
         if fill_started and done >= 3 and total:
@@ -274,11 +294,11 @@ def running_now(now, state, procs, fill_lock_pid_alive, fill_log, typical=None, 
 
 
 RUN_START, RUN_END = "<!--running-->", "<!--/running-->"
-# Re-fetches this same page every 30 s and swaps in only the Running now section, so it stays current
+# Re-fetches this same page every 15 s and swaps in only the Running now section, so it stays current
 # between full rebuilds (the desk manager rewrites that section every minute) without a page reload.
 LIVE_JS = ("<script>setInterval(async()=>{try{const r=await fetch(location.href.split('#')[0],{cache:'no-store'});"
            "if(!r.ok)return;const d=new DOMParser().parseFromString(await r.text(),'text/html');"
-           "const n=d.getElementById('running'),o=document.getElementById('running');if(n&&o)o.replaceWith(n)}catch(e){}},30000)</script>")
+           "const n=d.getElementById('running'),o=document.getElementById('running');if(n&&o)o.replaceWith(n)}catch(e){}},15000)</script>")
 
 
 def running_section(now):
@@ -304,7 +324,7 @@ def running_section(now):
     body = (table(["What", "Detail", "Running for", "Estimated finish"], [[E(c) for c in r] for r in rn])
             if rn else "<p class=m>Nothing running.</p>")
     return (f"{RUN_START}<section id=running><h2>Running now</h2>"
-            f"<p class=m>Updated {fmt(now)} · refreshes itself every minute</p>{body}</section>{RUN_END}")
+            f"<p class=m>Updated {now:%H:%M:%S} UTC · refreshes itself at every manager step and every minute</p>{body}</section>{RUN_END}")
 
 
 def splice_running(page, section):
@@ -418,7 +438,7 @@ def build(now):
     else:
         hrows.append(["rustish engine (desk_export)", badge("MISSING"), "", "", f"<code>{E(DESK_EXPORT)}</code>"])
     beat = read("logs/manager_heartbeat").strip()
-    if beat:  # the desk manager writes this every pass (10 min); 30 min of silence means it is down or stuck
+    if beat:  # the desk manager's heartbeat thread writes this every minute; 30 min of silence means it is down
         last = dt.datetime.fromisoformat(beat)
         st_m = json.loads(read("reports/manager_state.json") or "{}")
         try:
@@ -439,7 +459,7 @@ def build(now):
         info = ", ".join(f"{k} {v}" for k, v in sorted(stages.items())) or "no ideas"
         for blk in st_m.get("blockers", []):
             warnings.append(f"Blocker ({blk['what']}): {blk['fix']}")
-        hrows.append(["Desk manager (agent of agents)", badge(state), fmt(last), "every 10 min",
+        hrows.append(["Desk manager (agent of agents)", badge(state), fmt(last), "busy: every 30 s · idle: 10 min",
                       f"<code>{E(info + paused)}</code>"])
     out.append("<h2>Health</h2>" + table(["Part", "Status", "Last run", "Expected by", "Last outcome"], hrows))
 

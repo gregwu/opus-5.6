@@ -1,0 +1,50 @@
+{
+  "name": "idea_mtf_momentum_cascade",
+  "description": "Require a stacked bullish cascade (daily above EMA50, 4-hour MACD positive, hourly RSI strong) and enter on the 5-minute RSI reclaiming the midline, holding for a single session at most.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "ema50_dist",
+        "op": "gt",
+        "tf": "1d",
+        "value": 0.01
+      },
+      {
+        "ind": "macd_hist",
+        "op": "gt",
+        "tf": "4h",
+        "value": 0.0
+      },
+      {
+        "ind": "rsi",
+        "op": "gt",
+        "tf": "1h",
+        "value": 55.0
+      },
+      {
+        "ind": "rsi",
+        "op": "cross_above",
+        "tf": "5m",
+        "value": 50.0
+      }
+    ],
+    "entry_tf": "5m",
+    "max_hold_minutes": 390,
+    "sell": [
+      {
+        "ind": "rsi",
+        "op": "cross_below",
+        "tf": "15m",
+        "value": 45.0
+      }
+    ],
+    "stop_loss_pct": 0.025,
+    "take_profit_pct": 0.035
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "https://leveragededge.com/technical-strategies-leveraged-etfs/"
+  },
+  "created_at": "2026-10-28T06:05:21.240723208Z"
+}

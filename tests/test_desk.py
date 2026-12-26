@@ -606,7 +606,7 @@ class TestEngineIdeas(unittest.TestCase):
         self.assertEqual(writable, [os.path.join(d, "out") + ":/out"])         # the only writable path
         self.assertFalse(any(".env" in m for m in mounts))                        # no .env, ever
         self.assertIn(f"{d}:{os.path.join(d, 'wt', 'trading-platform', 'strategies')}:ro", mounts)   # desk config, not rustish's
-        self.assertEqual(cmd[-1], "--session-day")
+        self.assertEqual(cmd[-2:], ["--session-day", "--flat-at-close"])   # config v3: regular hours, out by the close
         envs = [cmd[k + 1] for k, a in enumerate(cmd) if a == "-e"]
         self.assertEqual(sorted(e.split("=")[0] for e in envs), ["BAR_CACHE_DIR", "BAR_CACHE_OFFLINE"])
         self.assertEqual(cmd[cmd.index("--env-file") + 1], "/tmp/envfile")       # DATABASE_URL only, from a file
@@ -644,6 +644,61 @@ class TestEngineIdeas(unittest.TestCase):
         import status_page as SP
         self.assertEqual(SP.SCHEDULES["SOXL paper step"]["slots"], S.JOBS["soxl_paper"]["slots"])
         self.assertNotIn("Status page", SP.SCHEDULES)
+
+    def test_open_at_close_decides_the_v3_rerun(self):
+        import desk_manager as M
+        head = "symbol,signal_ts,entry_ts,entry_price,exit_ts,exit_price,exit_reason,short,session\n"
+        row = lambda e, x: f"X,{e},{e},1,{x},1,r,false,1\n"
+        cases = {"intraday": (row("2025-06-02T14:00:00+00:00", "2025-06-02T19:55:00+00:00"), False),   # 15:55 ET
+                 "at_16": (row("2025-06-02T14:00:00+00:00", "2025-06-02T20:00:00+00:00"), False),      # 16:00 ET exactly
+                 "after_hours": (row("2025-06-02T14:00:00+00:00", "2025-06-02T20:06:00+00:00"), True),
+                 "overnight": (row("2025-06-02T19:00:00+00:00", "2025-06-03T14:00:00+00:00"), True),
+                 "half_day": (row("2025-07-03T14:00:00+00:00", "2025-07-03T18:00:00+00:00"), True)}     # 14:00 ET > 13:00
+        with tempfile.TemporaryDirectory() as d:
+            for k, (r, want) in cases.items():
+                p = os.path.join(d, k + ".csv")
+                open(p, "w").write(head + r)
+                self.assertEqual(M.open_at_close(p), want, k)
+            self.assertTrue(M.open_at_close(os.path.join(d, "missing.csv")))   # unknown: re-run to be safe
+
+    def test_manager_keeps_busy(self):
+        import desk_manager as M
+        import import_rustish
+        names = ["lab_a", "lab_b"]
+        saved = {k: getattr(M, k) for k in ("ROOT", "STATE", "REPORT", "PAUSE", "vllm_up", "filling", "probes")}
+        saved_wn = import_rustish.write_next
+        with tempfile.TemporaryDirectory() as d:
+            for sub in ("ideas", "reports", "logs"):
+                os.makedirs(os.path.join(d, sub))
+            M.ROOT, M.STATE, M.REPORT = d, os.path.join(d, "reports", "s.json"), os.path.join(d, "reports", "m.md")
+            M.PAUSE, M.vllm_up, M.filling = os.path.join(d, "logs", "P"), (lambda: False), (lambda: False)
+            M.probes = lambda: {}
+            import_rustish.write_next = lambda: names.pop(0) if names else None
+            try:
+                st = {"ideas": {}, "events": [], "agent_runs": 0}
+                self.assertTrue(M.tick(st))                     # imported one: busy, next pass in BUSY_PAUSE
+                self.assertTrue(M.tick(st))
+                self.assertFalse(M.tick(st))                    # nothing left, no model up: idle
+                today = st["day"]
+                self.assertEqual(st["imports_done"], today)
+                self.assertEqual(sum("imported from rustish" in e for e in st["events"]), 2)
+                # a full agent backlog holds imports back
+                names[:] = ["lab_c"]
+                st2 = {"ideas": {"x": {"stage": "new"}, "y": {"stage": "practice_pass"}}, "events": [], "agent_runs": 0}
+                M.tick(st2)
+                self.assertEqual(names, ["lab_c"])
+                # idle Scout: only when imports are done, nothing waits, budget and the model are there, once a day
+                st3 = {"ideas": {"z": {"stage": "practice_reject"}}, "imports_done": today, "agent_runs": 0}
+                M.vllm_up = lambda: True
+                self.assertTrue(M.idle_scout_due(st3, today))
+                self.assertFalse(M.idle_scout_due(dict(st3, imports_done=None), today))
+                self.assertFalse(M.idle_scout_due(dict(st3, idle_scout_day=today, idle_scouts=M.IDLE_SCOUTS_PER_DAY), today))
+                self.assertFalse(M.idle_scout_due(dict(st3, agent_runs=M.MAX_AGENT_RUNS), today))
+                self.assertFalse(M.idle_scout_due(dict(st3, ideas={"q": {"stage": "new"}}), today))
+            finally:
+                for k, v in saved.items():
+                    setattr(M, k, v)
+                import_rustish.write_next = saved_wn
 
     def test_hand_coded_rule_unblocks_a_failed_quant(self):
         import desk_manager as M
@@ -805,7 +860,7 @@ class TestEngineIdeas(unittest.TestCase):
         rows = SP.running_now(now, {"current": {"action": "practice", "name": "x", "since": "2026-12-25T23:20:00+00:00"}},
                               procs, True, log)
         self.assertEqual(rows[0][:2], ["Desk manager step", "practice · x"])
-        self.assertIn("10 min", rows[0][2])
+        self.assertEqual(rows[0][2], "23:20:00 UTC (10 min)")
         self.assertEqual(rows[1][:2], ["Local agent (quant)", "double_rsi"])
         self.assertEqual(rows[2][:2], ["rustish engine (cache fill)", "lab_fade · gappers"])
         self.assertIn("1 of 44 specs done, now lab_fade.json", rows[3][1])
@@ -827,7 +882,15 @@ class TestEngineIdeas(unittest.TestCase):
         self.assertEqual(rows[1][3], "~10 min left (typical 40 min)")             # quant running 30 of 40 min
         self.assertIn("~6 h 50 min left (rough: 3 of 44 specs", rows[3][3])     # 30 min for 3 -> 440 min in all
         self.assertEqual(rows[3][2], "30 min")
-        self.assertEqual([SP.hm(x) for x in (0.2, 40, 60, 145)], ["1 min", "40 min", "1 h", "2 h 25 min"])
+        self.assertEqual([SP.hm(x) for x in (0.2, 40, 60, 145)], ["12 s", "40 min", "1 h", "2 h 25 min"])
+        # between passes: the manager's pace and its latest event
+        st = {"pace": {"busy": True, "next": "2026-12-25T23:30:04+00:00"},
+              "events": ["2026-12-25 23:28:00Z lab_x: MANAGER practice ... -> practice_reject"]}
+        rows = SP.running_now(now, st, [], False, "")
+        self.assertEqual(rows[0], ["Desk manager", "busy: between steps", "", "next pass any moment"])
+        self.assertEqual(rows[1], ["Last done", "lab_x: MANAGER practice ... -> practice_reject", "2 min ago", ""])
+        st["pace"] = {"busy": False, "next": "2026-12-25T23:40:00+00:00"}
+        self.assertEqual(SP.running_now(now, st, [], False, "")[0][1:], ["idle: nothing to do right now", "", "next pass in ~10 min"])
 
     def test_status_page_shows_engine_specs_and_rows(self):
         import json as _j

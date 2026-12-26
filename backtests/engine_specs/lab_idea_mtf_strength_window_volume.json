@@ -1,0 +1,50 @@
+{
+  "name": "idea_mtf_strength_window_volume",
+  "description": "Enter only while the hourly RSI sits in a strong-but-not-extreme 55-70 window and a 5m bar prints a 2x volume expansion with positive MACD histogram.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "rsi",
+        "op": "gt",
+        "tf": "1h",
+        "value": 55.0
+      },
+      {
+        "ind": "rsi",
+        "op": "lt",
+        "tf": "1h",
+        "value": 70.0
+      },
+      {
+        "ind": "rvol",
+        "op": "gt",
+        "tf": "5m",
+        "value": 2.0
+      },
+      {
+        "ind": "macd_hist",
+        "op": "gt",
+        "tf": "5m",
+        "value": 0.0
+      }
+    ],
+    "entry_tf": "5m",
+    "max_hold_minutes": 150,
+    "sell": [
+      {
+        "ind": "rsi",
+        "op": "cross_below",
+        "tf": "5m",
+        "value": 45.0
+      }
+    ],
+    "stop_loss_pct": 0.02,
+    "take_profit_pct": 0.025
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "https://www.tradewink.com/learn/what-is-relative-volume"
+  },
+  "created_at": "2026-10-28T06:22:36.820356905Z"
+}

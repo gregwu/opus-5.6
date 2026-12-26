@@ -41,8 +41,12 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 EXAM = "2026-11-01"
-TICK = 600                      # seconds between passes
-MAX_AGENT_RUNS = 6              # local model runs per UTC day (Quant + Skeptic)
+TICK = 600                      # seconds between passes when there is nothing to do
+BUSY_PAUSE = 5                  # seconds between passes while there is work (keep the desk busy)
+MAX_AGENT_RUNS = 24             # local model runs per UTC day (Quant + Skeptic + idle Scout); the Coach and the
+                                # weekly Scout queue behind the same lock (local_agent.sh waits up to an hour)
+AGENT_BACKLOG = 2               # import more only while fewer ideas than this wait for an agent (Quant / Skeptic)
+IDLE_SCOUTS_PER_DAY = 1         # a Scout run when nothing is left to import or score
 MAX_QUANT_TRIES = 2
 AGENT_TIMEOUT = 3600
 SCORE_TIMEOUT = 900
@@ -53,7 +57,8 @@ BAR_CACHE = os.environ.get("DESK_BAR_CACHE", "/home/greg/git/rustish/trading-pla
 # the desk's own frozen simulator config (autobot.json: caps, size, regular-hours entry window), mounted where
 # desk_export looks for rustish's strategies folder; rustish's live autobot.json is never used
 ENGINE_CONFIG = os.path.join(ROOT, "backtests", "engine_config")
-ENGINE_MODE = 2   # 1: rustish's live autobot.json (24/5 entries); 2: desk config + --session-day
+ENGINE_MODE = 3   # 1: rustish's live autobot.json (24/5 entries); 2: desk config + --session-day;
+                  # 3: also --flat-at-close (every position out at 16:00 ET, whatever the strategy's own exits)
 PRACTICE_FROM = "2024-04-01"    # first month of the minute-bar cache
 ENGINE_TIMEOUT = 4 * 3600
 FILL_LOCK = os.path.join(ROOT, "logs", "minute_cache_fill.lock")   # scripts/fill_minute_cache.sh is filling the cache
@@ -143,7 +148,7 @@ def engine_cmd(spec, universe, frm, to, out, env_file, binary=DESK_EXPORT, cache
             cmd += ["-v", f"{src}:{dst}:ro"]
     cmd += ["-v", f"{outdir}:/out", "--env-file", env_file, "-e", f"BAR_CACHE_DIR={cache}", "-e", "BAR_CACHE_OFFLINE=1", image,
             "/desk/desk_export", "--spec", "/desk/spec.json", "--universe", universe, "--from", frm, "--to", to,
-            "--out", "/out/" + os.path.basename(out), "--session-day"]
+            "--out", "/out/" + os.path.basename(out), "--session-day", "--flat-at-close"]
     return cmd
 
 
@@ -263,7 +268,7 @@ def save_state(st):
 def event(st, name, msg):
     if name in st.get("ideas", {}):
         st["ideas"][name]["last"] = msg
-    st["events"] = (st.get("events", []) + [f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%d %H:%MZ} {name}: {msg}"])[-60:]
+    st["events"] = (st.get("events", []) + [f"{dt.datetime.now(dt.timezone.utc):%Y-%m-%d %H:%M:%SZ} {name}: {msg}"])[-60:]
     log(f"{name}: {msg}")
 
 
@@ -398,7 +403,7 @@ def score_engine(name, i, mode):
     os.makedirs(outdir, exist_ok=True)
     out = os.path.join(outdir, f"{name}_{mode}.csv")
     label = (f"MANAGER {mode} via rustish engine ({i['universe']}, {frm}..{to}, desk sim config v{ENGINE_MODE}:"
-             f" entries 09:30 to 16:00 minus max hold)")
+             f" entries 09:30 to 16:00 minus max hold, flat at the 16:00 close)")
     fd, env_file = tempfile.mkstemp(prefix="desk-engine-env.")   # 0600; keeps the URL out of the process list
     r = None
     try:
@@ -464,6 +469,26 @@ def rescore_engine(st):
             event(st, name, f"{note} -> {i['stage']}")
 
 
+# NYSE 13:00 early closes, as rustish's calendar.rs has them (desk-export branch): the flat time those days
+EARLY_CLOSES = {"2024-07-03", "2024-11-29", "2024-12-24", "2025-07-03", "2025-11-28", "2025-12-24", "2026-11-27",
+                "2026-12-24", "2027-11-26", "2027-12-23"}
+
+
+def open_at_close(trades_csv):
+    """True when any trade in an engine trade list was still open at the close (16:00 ET, 13:00 on an early close:
+    it exits after that on its entry day, or on a later day), or the list can't be read: the 16:00 flat of config v3 would change that run."""
+    try:
+        import pandas as pd
+        d = pd.read_csv(trades_csv, parse_dates=["entry_ts", "exit_ts"])
+    except Exception:
+        return True
+    e = d["entry_ts"].dt.tz_convert("America/New_York")
+    x = d["exit_ts"].dt.tz_convert("America/New_York")
+    early = e.dt.strftime("%Y-%m-%d").isin(EARLY_CLOSES)
+    close = e.dt.normalize() + pd.to_timedelta(early.map({True: 13, False: 16}), unit="h")
+    return bool((x > close).any())
+
+
 def requeue_engine(st):
     """Engine ideas whose practice ran under an older ENGINE_MODE (simulator config) get one fresh practice run
     under the current one: the old result is kept as practice_v<mode>, an old review is moved aside so the
@@ -475,13 +500,18 @@ def requeue_engine(st):
         if i["stage"] not in ("practice_reject", "practice_pass", "skeptic_rejected", "skeptic_failed", "accepted"):
             continue
         v = old.get("engine_mode", 1)
+        if v == 2 and ENGINE_MODE == 3 and not open_at_close(os.path.join(ROOT, "backtests", "engine_trades", f"{name}_practice.csv")):
+            old["engine_mode"] = 3   # v3 only adds the 16:00 flat: with nothing open then, the v2 run is the v3 run
+            event(st, name, "simulator config v2 -> v3 (flat at the 16:00 close): no trade was open at 16:00, so the"
+                            " result stands unchanged (no re-run, no new trial)")
+            continue
         i[f"practice_v{v}"] = i.pop("practice")
         review = os.path.join(ROOT, "reviews", f"{name}.md")
         if os.path.exists(review):
             os.replace(review, os.path.join(ROOT, "reviews", f"{name}.engine{v}.md"))
         i.pop("skeptic_tries", None)
         i["stage"] = "coded"
-        event(st, name, f"simulator config changed (v{v} -> v{ENGINE_MODE}: regular hours, flat by close): practice "
+        event(st, name, f"simulator config changed (v{v} -> v{ENGINE_MODE}: regular hours, flat at the 16:00 close): practice "
                         f"runs again, old result kept as practice_v{v}")
 
 
@@ -631,22 +661,26 @@ def tick(st):
     today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
     if st.get("day") != today:
         st["day"], st["agent_runs"] = today, 0
-    # import when the deterministic queue (scoring, exam) is idle: intraday ideas need no agent, so a Quant or
-    # Skeptic backlog must not hold them up; daily ideas (they need the Quant) still come at most one a day
-    busy = [n for n, i in st["ideas"].items() if i["stage"] in ("coded", "accepted")]
-    if not busy and st.get("last_import") != today and not os.path.exists(PAUSE):
+    # import whenever no scoring is queued and the agent backlog is small: intraday (lab) ideas need no agent, and
+    # daily ideas wait for the Quant, so at most AGENT_BACKLOG of those pile up
+    did = False
+    queued = [n for n, i in st["ideas"].items() if i["stage"] in ("coded", "accepted")]
+    waiting = [n for n, i in st["ideas"].items() if i["stage"] in ("new", "practice_pass")]
+    if not queued and len(waiting) < AGENT_BACKLOG and not st.get("imports_done") and not os.path.exists(PAUSE):
         import import_rustish
         try:
             got = import_rustish.write_next()
         except Exception as e:
             got = None
             log(f"rustish import failed: {type(e).__name__}: {e}")
-        st["last_import"] = today
-        if got and got.startswith("lab_"):
-            st["last_import"] = ""   # intraday ideas need no agent: import the next one on the next pass
-            event(st, got, "queue empty: imported from rustish lab (intraday, runs in rustish's engine)")
-        elif got:
-            event(st, got, "queue empty: imported from rustish (daily idea, one per day)")
+        if got:
+            did = True
+            kind = "intraday, runs in rustish's engine" if got.startswith("lab_") else "daily idea, the Quant codes it"
+            event(st, got, f"queue empty: imported from rustish ({kind})")
+        else:
+            st["imports_done"] = today   # nothing left: look again tomorrow (rustish may add ideas)
+    if st.get("imports_done") and st["imports_done"] != today:
+        st.pop("imports_done")
     sync_cards(st)
     hand_coded(st)
     rescore_engine(st)
@@ -656,19 +690,69 @@ def tick(st):
         act = next_action(st["ideas"], agent_ok, engine_ok=not filling())
         if act is None:
             break
+        did = True
         st["current"] = {"action": act[0], "name": act[1],
                          "since": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
         save_state(st)   # the status page shows the step in progress
+        refresh_running()
         try:
             step(st, *act)
         finally:
             st.pop("current", None)
         save_state(st)
+        refresh_running()
         report(st)
         if act[0] in ("quant", "skeptic"):
-            break  # one agent run per pass: give the GPU and the scheduled jobs room
+            break  # one agent run per pass: the next pass comes BUSY_PAUSE later
+    if not did and idle_scout_due(st, today) and not os.path.exists(PAUSE):
+        did = True
+        idle_scout(st, today)
     save_state(st)
     report(st)
+    return did
+
+
+def refresh_running():
+    """Rewrite the status page's Running now section now (it is also refreshed every minute by the heartbeat)."""
+    try:
+        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "status_page.py"), "--running"], cwd=ROOT,
+                       capture_output=True, timeout=50)
+    except Exception:
+        pass
+
+
+def idle_scout_due(st, today):
+    """Nothing to score, import or hand to an agent: the Scout looks for new ideas (budget and once-a-day permitting)."""
+    if st.get("imports_done") != today:
+        return False
+    if any(i["stage"] in ("new", "coded", "accepted", "practice_pass") for i in st["ideas"].values()):
+        return False
+    if st.get("idle_scout_day") == today and st.get("idle_scouts", 0) >= IDLE_SCOUTS_PER_DAY:
+        return False
+    return st["agent_runs"] < MAX_AGENT_RUNS and vllm_up()
+
+
+def idle_scout(st, today):
+    """scripts/scout_weekly.sh (local model, Firecrawl web tools, at most 3 cards copied back) on an idle desk."""
+    if st.get("idle_scout_day") != today:
+        st["idle_scout_day"], st["idle_scouts"] = today, 0
+    st["idle_scouts"] += 1
+    st["agent_runs"] += 1
+    st["current"] = {"action": "scout", "name": "idle desk",
+                     "since": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+    save_state(st)
+    before = set(glob.glob(os.path.join(ROOT, "ideas", "*.md")))
+    try:
+        with open(os.path.join(ROOT, "logs", "scout_idle.log"), "a") as f:
+            r = subprocess.run([os.path.join(ROOT, "scripts", "scout_weekly.sh")], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT,
+                               env=dict(os.environ, PATH=os.path.expanduser("~/.local/bin") + ":/usr/local/bin:/usr/bin:/bin"),
+                               timeout=AGENT_TIMEOUT)
+        new = sorted(os.path.basename(p)[:-3] for p in set(glob.glob(os.path.join(ROOT, "ideas", "*.md"))) - before)
+        log(f"idle scout: exit {r.returncode}, new cards: {', '.join(new) or 'none'} (logs/scout_idle.log)")
+    except subprocess.TimeoutExpired:
+        log("idle scout: timed out")
+    finally:
+        st.pop("current", None)
 
 
 def main(argv=None):
@@ -715,13 +799,19 @@ def main(argv=None):
     threading.Thread(target=beat, daemon=True).start()
     threading.Thread(target=schedule, daemon=True).start()
     while not _stop:
+        did = False
         try:
-            tick(st)
+            did = tick(st)
         except Exception as e:  # keep running; the error is logged and the step retried next pass
             log(f"tick failed: {type(e).__name__}: {e}")
         if a.once:
             break
-        for _ in range(TICK):
+        pause = BUSY_PAUSE if did else TICK
+        st["pace"] = {"busy": bool(did), "next": (dt.datetime.now(dt.timezone.utc)
+                                                  + dt.timedelta(seconds=pause)).isoformat(timespec="seconds")}
+        save_state(st)
+        refresh_running()
+        for _ in range(pause):   # busy: straight on to the next step; idle: wait
             if _stop:
                 break
             time.sleep(1)

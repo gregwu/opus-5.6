@@ -1,0 +1,44 @@
+{
+  "name": "idea_flush_sweep_reclaim_5m",
+  "description": "Buy a high-volume 5-minute capitulation flush that takes out the prior 20 bars' low and closes back above it while the 4-hour trend is still intact, exiting on a band-ride or a hard time stop.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "ema50_dist",
+        "op": "gt",
+        "tf": "4h",
+        "value": 0.0
+      },
+      {
+        "ind": "sweep_low",
+        "op": "gt",
+        "tf": "5m",
+        "value": 0.5
+      },
+      {
+        "ind": "rvol",
+        "op": "gt",
+        "tf": "5m",
+        "value": 1.8
+      }
+    ],
+    "entry_tf": "5m",
+    "max_hold_minutes": 120,
+    "sell": [
+      {
+        "ind": "pctb",
+        "op": "cross_above",
+        "tf": "5m",
+        "value": 0.85
+      }
+    ],
+    "stop_loss_pct": 0.02,
+    "take_profit_pct": 0.02
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "https://algomatictrading.substack.com/p/12-essential-entries-for-mean-reversion"
+  },
+  "created_at": "2026-10-28T06:05:21.240674696Z"
+}

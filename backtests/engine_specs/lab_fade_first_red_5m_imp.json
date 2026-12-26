@@ -1,0 +1,40 @@
+{
+  "name": "fade_first_red_5m-imp",
+  "description": "Short a 20%+ gapper on its first 5m bar below the open; cover when 5m RSI drops under 30, 6% stop, 5-hour cap. | improved from fade_first_red_5m: stop_loss_pct up; buy.0.value down",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "gap",
+        "op": "gt",
+        "tf": "5m",
+        "value": 0.18
+      },
+      {
+        "ind": "day_chg",
+        "op": "cross_below",
+        "tf": "5m",
+        "value": 0.0
+      }
+    ],
+    "direction": "short",
+    "entry_tf": "5m",
+    "max_hold_minutes": 300,
+    "sell": [
+      {
+        "ind": "rsi",
+        "op": "cross_below",
+        "tf": "5m",
+        "value": 30.0
+      }
+    ],
+    "stop_loss_pct": 0.066,
+    "take_profit_pct": 0.0
+  },
+  "origin": {
+    "kind": "improve",
+    "parent": "fade_first_red_5m",
+    "note": "stop_loss_pct up; buy.0.value down"
+  },
+  "created_at": "2026-10-28T07:36:02.728430207Z"
+}

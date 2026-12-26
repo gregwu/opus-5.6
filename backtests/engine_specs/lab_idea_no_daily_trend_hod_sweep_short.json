@@ -1,0 +1,45 @@
+{
+  "name": "idea_no_daily_trend_hod_sweep_short",
+  "description": "Short a failed high-of-day breakout (5m bar takes out the prior 20 bars' high then closes back below it) only on gappers that came into the day below their daily EMA50, i.e. with no rising-MA structure underneath the pop, covering on a capitulation flush.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "ema50_dist",
+        "op": "lt",
+        "tf": "1d",
+        "value": 0.0
+      },
+      {
+        "ind": "day_chg",
+        "op": "lt",
+        "tf": "5m",
+        "value": 0.06
+      },
+      {
+        "ind": "sweep_high",
+        "op": "gt",
+        "tf": "5m",
+        "value": 0.5
+      }
+    ],
+    "direction": "short",
+    "entry_tf": "5m",
+    "max_hold_minutes": 240,
+    "sell": [
+      {
+        "ind": "sweep_low",
+        "op": "gt",
+        "tf": "5m",
+        "value": 0.5
+      }
+    ],
+    "stop_loss_pct": 0.035,
+    "take_profit_pct": 0.045
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "https://www.snappchart.app/blog/strategy-playbooks/vwap-momentum-trading-strategy"
+  },
+  "created_at": "2026-10-28T14:30:08.876858842Z"
+}

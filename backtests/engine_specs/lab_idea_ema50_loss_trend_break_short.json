@@ -1,0 +1,45 @@
+{
+  "name": "idea_ema50_loss_trend_break_short",
+  "description": "Short the gapper the first time price closes through its 15m EMA50 on real volume, treating a pullback that reaches past the fast mean all the way through the slow mean as a trend change rather than a dip, and cover if the EMA50 is reclaimed.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "gap",
+        "op": "gt",
+        "tf": "5m",
+        "value": 0.12
+      },
+      {
+        "ind": "rvol",
+        "op": "gt",
+        "tf": "15m",
+        "value": 1.0
+      },
+      {
+        "ind": "ema50_dist",
+        "op": "cross_below",
+        "tf": "15m",
+        "value": 0.0
+      }
+    ],
+    "direction": "short",
+    "entry_tf": "5m",
+    "max_hold_minutes": 300,
+    "sell": [
+      {
+        "ind": "ema50_dist",
+        "op": "cross_above",
+        "tf": "15m",
+        "value": 0.0
+      }
+    ],
+    "stop_loss_pct": 0.04,
+    "take_profit_pct": 0.05
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "https://collinseow.com/moving-averages/"
+  },
+  "created_at": "2026-10-28T14:30:08.876814121Z"
+}

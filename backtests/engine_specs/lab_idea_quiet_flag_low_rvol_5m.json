@@ -1,0 +1,56 @@
+{
+  "name": "idea_quiet_flag_low_rvol_5m",
+  "description": "Buy the volume-contraction flag instead of the volume spike: price parked in the upper Bollinger half with relative volume below average, and exit into overbought strength rather than waiting for a breakdown.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "gap",
+        "op": "lt",
+        "tf": "5m",
+        "value": 0.25
+      },
+      {
+        "ind": "rvol",
+        "op": "lt",
+        "tf": "5m",
+        "value": 0.8
+      },
+      {
+        "ind": "pctb",
+        "op": "gt",
+        "tf": "5m",
+        "value": 0.65
+      },
+      {
+        "ind": "day_chg",
+        "op": "gt",
+        "tf": "5m",
+        "value": 0.01
+      },
+      {
+        "ind": "macd_hist",
+        "op": "gt",
+        "tf": "15m",
+        "value": 0.0
+      }
+    ],
+    "entry_tf": "5m",
+    "max_hold_minutes": 150,
+    "sell": [
+      {
+        "ind": "rsi",
+        "op": "cross_above",
+        "tf": "5m",
+        "value": 75.0
+      }
+    ],
+    "stop_loss_pct": 0.018,
+    "take_profit_pct": 0.04
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "https://dev.to/felixwang007/everyone-says-volume-confirms-a-gap-up-19-million-a-share-stock-days-say-the-opposite-2gpb"
+  },
+  "created_at": "2026-10-28T07:15:32.780449347Z"
+}

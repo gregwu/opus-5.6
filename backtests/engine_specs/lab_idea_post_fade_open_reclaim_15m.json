@@ -1,0 +1,50 @@
+{
+  "name": "idea_post_fade_open_reclaim_15m",
+  "description": "Skip the open entirely and buy only after the typical fade has happened: price below the session open, recovering through the middle Bollinger band on 15m, with the open itself as the profit target.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "gap",
+        "op": "lt",
+        "tf": "15m",
+        "value": 0.22
+      },
+      {
+        "ind": "day_chg",
+        "op": "lt",
+        "tf": "15m",
+        "value": -0.01
+      },
+      {
+        "ind": "rsi",
+        "op": "gt",
+        "tf": "15m",
+        "value": 45.0
+      },
+      {
+        "ind": "pctb",
+        "op": "cross_above",
+        "tf": "15m",
+        "value": 0.55
+      }
+    ],
+    "entry_tf": "15m",
+    "max_hold_minutes": 240,
+    "sell": [
+      {
+        "ind": "day_chg",
+        "op": "cross_above",
+        "tf": "15m",
+        "value": 0.02
+      }
+    ],
+    "stop_loss_pct": 0.025,
+    "take_profit_pct": 0.05
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "https://www.tradezella.com/blog/gap-and-go-strategy"
+  },
+  "created_at": "2026-10-28T07:15:32.780495491Z"
+}

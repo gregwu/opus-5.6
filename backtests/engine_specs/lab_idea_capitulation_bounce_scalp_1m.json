@@ -1,0 +1,50 @@
+{
+  "name": "idea_capitulation_bounce_scalp_1m",
+  "description": "A short-leash scalp of the capitulation flush: a 1m sweep of the prior 20 bars' low on 4x relative volume after price has already given back part of the gap, with a tight stop and a small fixed target.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "gap",
+        "op": "lt",
+        "tf": "1m",
+        "value": 0.2
+      },
+      {
+        "ind": "sweep_low",
+        "op": "gt",
+        "tf": "1m",
+        "value": 0.5
+      },
+      {
+        "ind": "rvol",
+        "op": "gt",
+        "tf": "1m",
+        "value": 4.0
+      },
+      {
+        "ind": "day_chg",
+        "op": "lt",
+        "tf": "1m",
+        "value": -0.02
+      }
+    ],
+    "entry_tf": "1m",
+    "max_hold_minutes": 30,
+    "sell": [
+      {
+        "ind": "pctb",
+        "op": "cross_above",
+        "tf": "1m",
+        "value": 0.85
+      }
+    ],
+    "stop_loss_pct": 0.012,
+    "take_profit_pct": 0.02
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "own idea"
+  },
+  "created_at": "2026-10-28T07:15:32.780577091Z"
+}

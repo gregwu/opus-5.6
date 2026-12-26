@@ -1,0 +1,50 @@
+{
+  "name": "idea_orb_rvol_band_push",
+  "description": "In a daily uptrend, buy the first 5-minute bar that pushes through the upper Bollinger band on at least double average volume, riding the expansion rather than fading it.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "ema50_dist",
+        "op": "gt",
+        "tf": "1d",
+        "value": 0.0
+      },
+      {
+        "ind": "macd_hist",
+        "op": "gt",
+        "tf": "1h",
+        "value": 0.0
+      },
+      {
+        "ind": "rvol",
+        "op": "gt",
+        "tf": "5m",
+        "value": 2.0
+      },
+      {
+        "ind": "pctb",
+        "op": "cross_above",
+        "tf": "5m",
+        "value": 0.9
+      }
+    ],
+    "entry_tf": "5m",
+    "max_hold_minutes": 180,
+    "sell": [
+      {
+        "ind": "pctb",
+        "op": "cross_below",
+        "tf": "5m",
+        "value": 0.5
+      }
+    ],
+    "stop_loss_pct": 0.015,
+    "take_profit_pct": 0.025
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "https://www.edgeful.com/blog/posts/5-minute-opening-range-breakout-es-strategy"
+  },
+  "created_at": "2026-10-28T06:05:21.240553111Z"
+}
