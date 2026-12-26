@@ -28,13 +28,28 @@ Allowed for --role ideas --name AGENT (an ideas agent such as the Analyst):
 Allowed for --role code --name N [--update] (a code agent such as the Coder):
   backtests/agent_rules/N.py   as for the quant; with --update (the manager passes it only for a rule whose scoring
                                crashed, so no real result exists) the existing file may be replaced
-Allowed for --role director:
-  agents/manager.json          OR the manager's settings (max_ideas 1..6, max_runs 1..6, change), bounds checked
+Allowed for --role director (ONE of these per run):
+  ensembles/<name>/brief.md    OR a brief with owner: coordinator (create one, or edit one the coordinator owns; never
+                               the human's), per scripts/ensembles.check_coordinator_brief; a note goes to the human
+  agents/manager.json          OR the manager's settings (max_ideas 1..6, max_runs 1..6, max_ensembles 0..6, change)
   agents/<name>.md             ONE new or edited agent file per run, valid per scripts/desk_agents.validate (never a
                                locked name: director, skeptic, coach, quant, scout); the old version goes to
                                agents/history/ and a line to agents/CHANGELOG.md
 
-Board messages (--role ideas, code or director, with --agent NAME; docs/ensembles.md step 1):
+Allowed for --role ensemble --name ENS --agent ENS (an ensemble's turn, scripts/ensembles.py):
+  ideas/<name>.md              a NEW card, as for ideas, at most 2 per turn; Sources may cite ensembles/ENS/notes/
+  ensembles/ENS/notes/YYYY-MM-DD-N.md   ONE new note per turn, at most 20 KB
+  ensembles/ENS/memory.md      lines APPENDED only (the old text must be an exact prefix), at most 15 new lines,
+                               and the file stays under 20 KB
+  ensembles/ENS/memory_summary.md   only when memory.md is within 3 KB of its cap: at most 8 KB, it REPLACES
+                               memory.md (the old one goes to ensembles/ENS/history/)
+  board/outbox.jsonl           as below, posted as ENS
+  Never its brief.md or state.json (yours and plain code's), never another ensemble's folder.
+
+Allowed for --role review --agent skeptic (an early review a board request asked for, scripts/services.py):
+  board/outbox.jsonl only. No verdict, no file.
+
+Board messages (--role ideas, code, director, ensemble or review, with --agent NAME; docs/ensembles.md step 1):
   board/outbox.jsonl           a NEW sandbox file, at most 10 JSON lines {to, topic, body, refs, re}; topic not
                                'result' (plain code posts results), body <= 2000 chars, every 'to' a known agent, the
                                human or 'all', every ref a path in the real repo, re an existing message. 'from' is
@@ -122,7 +137,7 @@ def check_trials(tail, repo):
     return None
 
 
-def check_idea(rel, sandbox, repo, desk_source=False):
+def check_idea(rel, sandbox, repo, desk_source=False, source_prefix="reports/analysis/"):
     name = IDEA.match(rel).group(1)
     if os.path.exists(os.path.join(repo, rel)):
         return f"{rel}: already exists in the repo; cards are never overwritten"
@@ -141,8 +156,8 @@ def check_idea(rel, sandbox, repo, desk_source=False):
     missing = [f for f in IDEA_REQUIRED if not fields.get(f)]
     if missing:
         return f"{rel}: missing {', '.join(missing)}"
-    if not re.search(r"https?://", fields["Sources"]) and not (desk_source and "reports/analysis/" in fields["Sources"]):
-        return f"{rel}: Sources has no http(s) link" + (" and no reports/analysis/ note" if desk_source else "")
+    if not re.search(r"https?://", fields["Sources"]) and not (desk_source and source_prefix in fields["Sources"]):
+        return f"{rel}: Sources has no http(s) link" + (f" and no {source_prefix} note" if desk_source else "")
     claimed = [f for f in IDEA_UNTESTED if fields.get(f, "not tested").lower() != "not tested"]
     if claimed:
         return f"{rel}: {', '.join(claimed)} must say 'not tested' (only a real backtest fills them)"
@@ -209,6 +224,43 @@ def check_note(rel, sandbox, repo, agent):
     return None
 
 
+def check_ensemble_file(rel, sandbox, repo, ens):
+    """(why or None, how to apply: 'new' | 'append' | 'summary') for a file in the ensemble's own folder."""
+    import ensembles as EN
+    base = f"ensembles/{ens}/"
+    if not rel.startswith(base):
+        return f"{rel}: an ensemble may only write in {base}", None
+    sub = rel[len(base):]
+    mem = os.path.join(repo, base, "memory.md")
+    if re.fullmatch(r"notes/\d{4}-\d{2}-\d{2}-\d+\.md", sub):
+        if os.path.exists(os.path.join(repo, rel)):
+            return f"{rel}: notes are never overwritten", None
+        if os.path.getsize(os.path.join(sandbox, rel)) > MAX_CODE_BYTES:
+            return f"{rel}: larger than {MAX_CODE_BYTES} bytes", None
+        return None, "new"
+    if sub == "memory.md":
+        old = read(mem) if os.path.exists(mem) else ""
+        new = read(os.path.join(sandbox, rel))
+        if not new.startswith(old):
+            return f"{rel}: memory is append-only (the old text was changed)", None
+        lines = [l for l in new[len(old):].splitlines() if l.strip()]
+        if not lines:
+            return f"{rel}: nothing new", None
+        if len(lines) > EN.MAX_MEMORY_LINES:
+            return f"{rel}: {len(lines)} new lines (max {EN.MAX_MEMORY_LINES})", None
+        if len(new.encode()) > EN.MEMORY_CAP:
+            return f"{rel}: over its {EN.MEMORY_CAP}-byte cap: write memory_summary.md instead", None
+        return None, "append"
+    if sub == "memory_summary.md":
+        size = os.path.getsize(mem) if os.path.exists(mem) else 0
+        if size <= EN.MEMORY_CAP - EN.SUMMARY_ROOM:
+            return f"{rel}: a summary may replace memory only near its cap ({size} of {EN.MEMORY_CAP} bytes)", None
+        if os.path.getsize(os.path.join(sandbox, rel)) > EN.MAX_SUMMARY:
+            return f"{rel}: larger than {EN.MAX_SUMMARY} bytes", None
+        return None, "summary"
+    return f"{rel}: not on the ensemble allowlist (brief.md and state.json are not the ensemble's to write)", None
+
+
 def check_agent(rel, sandbox, repo):
     import desk_agents
     if rel == desk_agents.SETTINGS:   # the manager's settings (max_ideas, max_runs): bounds checked
@@ -230,8 +282,10 @@ MAX_POSTS, MAX_POST_BODY, MAX_REFS = 10, 2_000, 5
 
 
 def known_names(repo):
-    import board, desk_agents
-    return set(desk_agents.roster(repo)) | desk_agents.LOCKED | {board.HUMAN, "all"}
+    import board, desk_agents, ensembles
+    import services
+    return (set(desk_agents.roster(repo)) | desk_agents.LOCKED | set(ensembles.all_ensembles(repo))
+            | set(services.SERVICES) | {board.HUMAN, "all"})
 
 
 def check_outbox(sandbox, repo, agent):
@@ -278,7 +332,7 @@ def main(argv=None):
     ap.add_argument("sandbox")
     ap.add_argument("--repo", default=os.path.join(os.path.dirname(__file__), ".."))
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--role", choices=("coach", "scout", "quant", "skeptic", "ideas", "code", "director"), default="coach")
+    ap.add_argument("--role", choices=("coach", "scout", "quant", "skeptic", "ideas", "code", "director", "ensemble", "review"), default="coach")
     ap.add_argument("--name", default="", help="the one rule name a quant/code/skeptic run may write for; the agent for ideas")
     ap.add_argument("--update", action="store_true", help="code role: the rule file may be replaced (a crashed rule's repair)")
     ap.add_argument("--agent", default="", help="ideas/code/director: the agent's name, posted as 'from' on the board")
@@ -286,12 +340,12 @@ def main(argv=None):
     repo, sandbox = os.path.abspath(a.repo), os.path.abspath(a.sandbox)
     applied, rejected, ideas, notes = [], [], 0, 0
     changed = changed_files(sandbox)
-    agent_files = [r for r in changed if r.startswith("agents/")]
+    agent_files = [r for r in changed if r.startswith("agents/") or (r.startswith("ensembles/") and r.endswith("/brief.md"))]
     import board
     if not hasattr(board, "flag"):   # a long-running desk manager imported an older scripts/board.py: use the file's
         import importlib
         importlib.reload(board)
-    outbox = OUTBOX in changed and a.role in ("ideas", "code", "director")
+    outbox = OUTBOX in changed and a.role in ("ideas", "code", "director", "ensemble", "review")
     new_text = {}   # what each file adds (new lines only), for the escalation flags after applying
     for rel in changed:
         src = os.path.join(sandbox, rel)
@@ -337,13 +391,62 @@ def main(argv=None):
                 os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
                 with open(os.path.join(repo, rel), "x", encoding="utf-8") as f:
                     f.write(read(src))
-        elif a.role == "director":
-            why = check_agent(rel, sandbox, repo)
-            if why is None and len(agent_files) > 1:
-                why = f"{rel}: the director changed {len(agent_files)} agent files; ONE change per run"
+        elif a.role == "review":   # an early review: board messages only (handled after this loop)
+            why = f"{rel}: an early review may only post board messages (board/outbox.jsonl)"
+        elif a.role == "ensemble":
+            import ensembles as EN
+            how = None
+            if not EN.NAME.match(a.name or "") or not os.path.exists(os.path.join(repo, "ensembles", a.name, "brief.md")):
+                why = "--name must be an ensemble with a brief"
+            elif IDEA.match(rel):
+                why = check_idea(rel, sandbox, repo, desk_source=True, source_prefix=f"ensembles/{a.name}/notes/")
+                if why is None and ideas >= EN.MAX_CARDS:
+                    why = f"{rel}: more than {EN.MAX_CARDS} cards in one turn"
+                ideas += why is None
+                how = "new"
+            else:
+                why, how = check_ensemble_file(rel, sandbox, repo, a.name)
+                if why is None and how == "new":
+                    why = f"{rel}: only one note per turn" if notes >= 1 else None
+                    notes += why is None
             if why is None and not a.dry_run:
+                dst = os.path.join(repo, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                if how == "new":
+                    with open(dst, "x", encoding="utf-8") as f:
+                        f.write(read(src))
+                elif how == "append":
+                    with open(dst, "w", encoding="utf-8") as f:
+                        f.write(read(src))
+                else:   # summary: the old memory to history, the summary becomes memory.md
+                    base = os.path.join(repo, "ensembles", a.name)
+                    os.makedirs(os.path.join(base, "history"), exist_ok=True)
+                    stamp = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).strftime("%Y%m%dT%H%M%S")
+                    os.replace(os.path.join(base, "memory.md"), os.path.join(base, "history", f"memory-{stamp}.md"))
+                    with open(os.path.join(base, "memory.md"), "w", encoding="utf-8") as f:
+                        f.write(read(src))
+        elif a.role == "director":
+            import ensembles as EN
+            mb = EN.BRIEF_FILE.match(rel)
+            if mb:
                 import desk_agents
-                print("director:", desk_agents.apply_change(repo, rel, read(src)))
+                why = EN.check_coordinator_brief(read(src), mb.group(1), repo,
+                                                 desk_agents.settings(repo).get("max_ensembles", 3))
+                why = f"{rel}: {why}" if why else None
+            else:
+                why = check_agent(rel, sandbox, repo)
+            if why is None and len(agent_files) > 1:
+                why = f"{rel}: the director changed {len(agent_files)} agent/brief files; ONE change per run"
+            if why is None and not a.dry_run:
+                if mb:
+                    line = EN.apply_coordinator_brief(mb.group(1), read(src), repo)
+                    print("director:", line)
+                    import board
+                    board.safe_post(board.DESK, [board.HUMAN], "note", f"FYI {line}. Pause or close it with "
+                                    f"python scripts/ensembles.py pause|close {mb.group(1)}", [rel], root=repo)
+                else:
+                    import desk_agents
+                    print("director:", desk_agents.apply_change(repo, rel, read(src)))
         elif a.role == "scout":
             why = check_idea(rel, sandbox, repo) if IDEA.match(rel) else f"{rel}: not on the scout allowlist"
             if why is None and ideas >= MAX_IDEAS:

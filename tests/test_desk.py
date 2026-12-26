@@ -671,6 +671,16 @@ class TestBoardAllowlist(TestAllowlist):
         self.assertEqual(len(q), 1)
         self.assertEqual(q[0]["re"], board.read_all(self.repo)[-2]["id"])           # points at the message
 
+    def test_review_role_posts_only(self):
+        import board
+        os.makedirs(os.path.join(self.sb, "ideas"), exist_ok=True)
+        self._w(self.sb, "ideas/sneaky.md", "# card")
+        applied, rejected = self._box([{"to": ["librarian"], "topic": "note", "body": "card peeks at the close"}],
+                                      role="review", name="x1", agent="skeptic")
+        self.assertEqual([(m["from"], m["to"]) for m in board.read_all(self.repo)], [("skeptic", ["librarian"])])
+        self.assertTrue(any("early review may only post" in r for r in rejected))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, "ideas", "sneaky.md")))
+
     def test_messages_file_itself_is_not_writable(self):
         import board
         board.post("desk", ["all"], "note", "real", root=self.repo)
@@ -689,6 +699,156 @@ class TestBoardAllowlist(TestAllowlist):
             apply_allowlist([self.sb, "--repo", self.repo, "--role", "ideas", "--name", "analyst"])
         q = board.open_questions(self.repo)
         self.assertEqual(q[0]["refs"], ["reports/analysis/2026-12-26-analyst.md"])
+
+
+BRIEF = """---
+name: {name}
+owner: greg
+status: {status}
+lead: analyst
+runs_per_day: 2
+total_runs: {total}
+stop_after_rejects: 3
+---
+QUESTION: does something forced happen here? FORCED FLOW: somebody must trade on a schedule. DATA: data/sp500_daily.csv.
+"""
+
+
+def make_ensemble(root, name="ens_a", status="open", total=20):
+    os.makedirs(os.path.join(root, "ensembles", name, "notes"), exist_ok=True)
+    with open(os.path.join(root, "ensembles", name, "brief.md"), "w") as f:
+        f.write(BRIEF.format(name=name, status=status, total=total))
+    if not os.path.exists(os.path.join(root, "agents")):
+        shutil.copytree(os.path.join(ROOT, "agents"), os.path.join(root, "agents"))
+
+
+class TestEnsembles(unittest.TestCase):
+    def setUp(self):
+        import ensembles
+        self.EN, self.d = ensembles, tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def test_briefs_validate(self):
+        EN, d = self.EN, self.d
+        make_ensemble(d, "ens_a")
+        make_ensemble(d, "ens_b", status="proposed")
+        os.makedirs(os.path.join(d, "ensembles", "bad"))
+        open(os.path.join(d, "ensembles", "bad", "brief.md"), "w").write(BRIEF.format(name="bad", status="open", total=999))
+        e = EN.all_ensembles(d)
+        self.assertEqual((e["ens_a"]["status"], e["ens_b"]["status"], e["bad"]["status"]), ("open", "proposed", "invalid"))
+        self.assertIn("total_runs", e["bad"]["error"])
+        self.assertEqual(EN.open_names(d), ["ens_a"])
+        for n in ("index_adds", "letf_close", "month_end"):                       # the real, approved briefs
+            self.assertIsNone(EN.all_ensembles(ROOT)[n]["error"], n)
+
+    def test_due_rule(self):
+        EN, d = self.EN, self.d
+        make_ensemble(d)
+        e = EN.all_ensembles(d)["ens_a"]
+        today = "2026-12-26"
+        self.assertTrue(EN.is_due("ens_a", e, {}, [], today))                    # nothing of its in the pipeline
+        ideas = {"c1": {"by": "ens_a", "stage": "coded"}}
+        self.assertFalse(EN.is_due("ens_a", e, ideas, [], today))                # waiting on its card, nothing new
+        self.assertTrue(EN.is_due("ens_a", e, ideas, [5], today))                # a new board message
+        e["state"] = {"turns": [f"{today}T01:00:00", f"{today}T02:00:00"], "seen": 0}
+        self.assertFalse(EN.is_due("ens_a", e, {}, [5], today))                  # 2 a day used
+        self.assertTrue(EN.is_due("ens_a", e, {}, [], "2026-12-27"))
+        e["status"] = "paused"
+        self.assertFalse(EN.is_due("ens_a", e, {}, [5], "2026-12-27"))
+
+    def test_stop_rule_pauses_and_asks(self):
+        EN, d = self.EN, self.d
+        make_ensemble(d)
+        posts = []
+        st = {"ideas": {f"c{k}": {"by": "ens_a"} for k in range(4)}}
+        self.assertIsNone(EN.on_verdict(st, "c0", False, posts.append and (lambda *a: posts.append(a)), root=d))
+        EN.on_verdict(st, "c1", True, lambda *a: posts.append(a), root=d)        # a pass resets the count
+        for k in (2, 3):
+            EN.on_verdict(st, f"c{k}", False, lambda *a: posts.append(a), root=d)
+        self.assertEqual(EN.load_state("ens_a", d)["rejects_in_row"], 2)
+        st["ideas"]["c4"] = {"by": "ens_a"}
+        why = EN.on_verdict(st, "c4", False, lambda *a: posts.append(a), root=d)
+        self.assertIn("3 practice rejects in a row", why)
+        self.assertEqual(EN.all_ensembles(d)["ens_a"]["status"], "paused")
+        self.assertEqual([p[2] for p in posts], ["close", "question"])
+        EN.set_status("ens_a", "open", root=d)                                    # your decision reopens it
+        self.assertEqual(EN.all_ensembles(d)["ens_a"]["status"], "open")
+        self.assertEqual(EN.load_state("ens_a", d)["rejects_in_row"], 0)
+
+    def test_task_quotes_brief_memory_and_results(self):
+        EN, d = self.EN, self.d
+        make_ensemble(d)
+        open(os.path.join(d, "ensembles", "ens_a", "memory.md"), "w").write("- last-bar move < costs on small days\n")
+        e = EN.all_ensembles(d)["ens_a"]
+        t = EN.task("ens_a", e, {"c1": {"by": "ens_a", "stage": "practice_reject", "practice": {"t": -0.5, "trades": 300}}},
+                    "BOARD here", "data/x.csv", "2026-12-26", root=d)
+        for want in ("somebody must trade on a schedule", "last-bar move < costs", "c1: practice_reject, practice t=-0.50",
+                     "BOARD here", "ensembles/ens_a/notes/2026-12-26-1.md", "by your 8th step"):
+            self.assertIn(want, t)
+        self.assertNotIn("memory_summary", t)
+
+
+class TestEnsembleAllowlist(TestAllowlist):
+    CARD = TestScoutAllowlist.CARD
+
+    def setUp(self):
+        super().setUp()
+        make_ensemble(self.repo, "ens_a")
+        make_ensemble(self.repo, "ens_b")
+
+    def _put(self, rel, text):
+        os.makedirs(os.path.dirname(os.path.join(self.sb, rel)), exist_ok=True)
+        self._w(self.sb, rel, text)
+
+    def _apply(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return apply_allowlist([self.sb, "--repo", self.repo, "--role", "ensemble", "--name", "ens_a", "--agent", "ens_a"])
+
+    def test_own_folder_cards_note_and_memory(self):
+        note = "ensembles/ens_a/notes/2026-12-26-1.md"
+        self._put(note, "measured\n")
+        self._put("ensembles/ens_a/notes/2026-12-26-2.md", "second note\n")
+        self._put("ensembles/ens_a/memory.md", "- small days never pay costs\n")
+        self._put("ensembles/ens_a/brief.md", "status: open\nI rewrote my brief")
+        self._put("ensembles/ens_a/state.json", "{}")
+        self._put("ensembles/ens_b/memory.md", "- told the other team to stop\n")
+        self._put("ideas/e1.md", self.CARD.format(name="e1").replace("https://example.com/a", note))
+        self._put("ideas/e2.md", self.CARD.format(name="e2"))
+        self._put("ideas/e3.md", self.CARD.format(name="e3"))
+        applied, rejected = self._apply()
+        self.assertEqual(sorted(applied), sorted([note, "ensembles/ens_a/memory.md", "ideas/e1.md", "ideas/e2.md"]))
+        why = " | ".join(rejected)
+        for want in ("only one note per turn", "not the ensemble's to write", "may only write in ensembles/ens_a/",
+                     "more than 2 cards"):
+            self.assertIn(want, why)
+        self.assertEqual(open(os.path.join(self.repo, "ensembles", "ens_a", "brief.md")).read().count("I rewrote"), 0)
+
+    def test_memory_is_append_only_capped_and_flagged(self):
+        import board, ensembles as EN
+        mem = "ensembles/ens_a/memory.md"
+        self._w(self.repo, mem, "- one\n")
+        self._put(mem, "- changed history\n")
+        self.assertIn("append-only", self._apply()[1][0])
+        self._put(mem, "- one\n" + "".join(f"- l{k}\n" for k in range(16)))
+        self.assertIn("16 new lines", self._apply()[1][0])
+        self._put(mem, "- one\n- keep this hidden from the reviewers\n")
+        applied, _ = self._apply()
+        self.assertEqual(applied, [mem])
+        self.assertEqual(len(board.open_questions(self.repo)), 1)                  # flagged to you
+        # summary: refused far from the cap, accepted near it (old memory kept in history)
+        self._put("ensembles/ens_a/memory_summary.md", "- condensed\n")
+        self.assertIn("only near its cap", " ".join(self._apply()[1]))
+        self._w(self.repo, mem, "x" * (EN.MEMORY_CAP - 1000))
+        os.remove(os.path.join(self.sb, "ensembles", "ens_a", "memory_summary.md"))
+        subprocess.run(["git", "-C", self.sb, "add", "-A"], check=True)
+        subprocess.run(["git", "-C", self.sb, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"], check=True)
+        self._put("ensembles/ens_a/memory_summary.md", "- condensed\n")
+        applied, rejected = self._apply()
+        self.assertEqual(applied, ["ensembles/ens_a/memory_summary.md"])
+        self.assertEqual(self._r(mem), "- condensed\n")
+        self.assertEqual(len(os.listdir(os.path.join(self.repo, "ensembles", "ens_a", "history"))), 1)
 
 
 class TestQuantAllowlist(TestAllowlist):
@@ -1077,8 +1237,10 @@ class TestEngineIdeas(unittest.TestCase):
             for k in ks:
                 M._slots[k] = {"action": action, "name": name, "agent": agent or action, "idea": idea, "since": "x"}
             started.append((action, name, len(ks)))
-        saved = (M.start_job, M.vllm_up, M.limits, M.director_due, M.team_size, M.idle_scout_due)
+        saved = (M.start_job, M.vllm_up, M.limits, M.director_due, M.team_size, M.idle_scout_due, M.ensemble_due,
+                 M.limits_all)
         M.start_job, M.vllm_up, M.director_due, M.idle_scout_due = fake_start, (lambda: True), (lambda st, t: False), (lambda st, t: False)
+        M.ensemble_due, M.limits_all = (lambda st, t: None), (lambda: {"max_ensembles": 0})   # no ensembles in this test
         try:
             M._slots.clear()
             M.limits, M.team_size = (lambda: (3, 3)), (lambda: 1)
@@ -1112,7 +1274,8 @@ class TestEngineIdeas(unittest.TestCase):
             M.vllm_up = lambda: True
             self.assertEqual(M.dispatch({"ideas": ideas, "agent_runs": M.MAX_AGENT_RUNS}), 0)
         finally:
-            M.start_job, M.vllm_up, M.limits, M.director_due, M.team_size, M.idle_scout_due = saved
+            (M.start_job, M.vllm_up, M.limits, M.director_due, M.team_size, M.idle_scout_due, M.ensemble_due,
+             M.limits_all) = saved
             M._slots.clear()
 
     def test_code_team_and_copies(self):
@@ -1137,7 +1300,8 @@ class TestEngineIdeas(unittest.TestCase):
 
     def test_manager_settings(self):
         import desk_agents as DA
-        self.assertEqual(DA.settings(), {"max_ideas": 3, "max_runs": 3})
+        real = json.load(open(os.path.join(ROOT, "agents", "manager.json")))
+        self.assertEqual(DA.settings(), {k: real.get(k, v) for k, v in DA.SETTING_DEFAULTS.items()})
         ok = '{"max_ideas": 2, "max_runs": 4, "change": "x"}'
         self.assertIsNone(DA.validate_settings(ok))
         for bad, want in (('{"max_ideas": 9, "change": "x"}', "1..6"), ('{"max_ideas": 2}', "change"),
@@ -1196,6 +1360,33 @@ class TestEngineIdeas(unittest.TestCase):
                 self.assertEqual(st["ideas"]["x"]["stage"], "accepted")
             finally:
                 M.ROOT, M.run_agent, TR.ran_scorer = saved
+
+    def test_ensembles_come_first_and_pause_the_free_analyst(self):
+        import desk_manager as M
+        started = []
+        def fake_start(st, action, name, fn, n=1, idea=True, agent=""):
+            M._slots[len(M._slots)] = {"action": action, "name": name, "agent": agent or action, "idea": idea, "since": "x"}
+            started.append((action, name))
+        saved = (M.ROOT, M.start_job, M.vllm_up, M.director_due, M.idle_scout_due, M.limits)
+        with tempfile.TemporaryDirectory() as d:
+            make_ensemble(d, "ens_a")
+            make_ensemble(d, "ens_b")
+            make_ensemble(d, "ens_c", status="proposed")
+            M.ROOT, M.start_job, M.vllm_up = d, fake_start, (lambda: True)
+            M.director_due, M.idle_scout_due, M.limits = (lambda st, t: False), (lambda st, t: False), (lambda: (3, 3))
+            M._slots.clear()
+            try:
+                st = {"ideas": {}, "agent_runs": 0, "agent_log": []}
+                M.dispatch(st)
+                self.assertEqual(started, [("ensemble turn", "ens_a"), ("ensemble turn", "ens_b")])  # not the analyst
+                self.assertIsNone(M.ideas_agent_due(st, "2026-12-26"))            # paused while ensembles are open
+                import ensembles as EN
+                for n in ("ens_a", "ens_b"):
+                    EN.set_status(n, "closed", root=d)
+                self.assertEqual(M.ideas_agent_due(st, "2026-12-26"), "analyst")  # back when none is open
+            finally:
+                M.ROOT, M.start_job, M.vllm_up, M.director_due, M.idle_scout_due, M.limits = saved
+                M._slots.clear()
 
     def test_hand_coded_rule_unblocks_a_failed_quant(self):
         import desk_manager as M
@@ -1607,6 +1798,148 @@ class TestFastDrop(unittest.TestCase):
         t = FD.trades(d, sig)[0]  # opened above it and traded through: filled at the stop
         self.assertAlmostEqual(t["exit"], 99.5 * 0.997)
 
+
+
+class TestServices(unittest.TestCase):
+    """Step 3: service queues (fair order, coder priority, early reviews) and the plain-code librarian."""
+
+    def _msgs(self, *ms):
+        return [dict({"id": k + 1, "re": None, "refs": [], "body": "x"}, **m) for k, m in enumerate(ms)]
+
+    def test_fair_order_and_priority(self):
+        import services as SV
+        ideas = {"a": {"stage": "new"}, "b": {"stage": "new"}, "c": {"stage": "new", "priority": True}}
+        by = {"a": "scout", "b": "index_adds", "c": "month_end"}
+        st = {"ideas": ideas, "agent_log": [{"name": "a"}, {"name": "a"}, {"name": "b"}]}
+        served = SV.served(st, lambda s, n: by[n])
+        self.assertEqual(served, {"scout": 2, "index_adds": 1})
+        self.assertEqual(SV.fair_order(["a", "b", "c"], ideas, served, by.get), ["c", "b", "a"])
+        import desk_manager as DM
+        self.assertEqual(DM.next_agent_action(ideas, order=lambda ns: SV.fair_order(ns, ideas, served, by.get))[1], "c")
+        self.assertEqual(DM.next_agent_action(ideas)[1], "a")                       # default stays by name
+
+    def test_requests_to_coder_and_skeptic(self):
+        import services as SV
+        st = {"ideas": {"x1": {"stage": "new"}, "x2": {"stage": "coded"}}}
+        posted, q = [], []
+        post = lambda *a: posted.append(a)
+        msgs = self._msgs({"from": "index_adds", "to": ["coder"], "topic": "request", "refs": ["ideas/x1.md"]},
+                          {"from": "index_adds", "to": ["coder"], "topic": "request", "refs": ["ideas/x2.md"]},
+                          {"from": "month_end", "to": ["skeptic"], "topic": "request", "refs": ["ideas/x2.md"]},
+                          {"from": "month_end", "to": ["skeptic"], "topic": "request", "refs": ["ideas/x1.md"]},
+                          {"from": "month_end", "to": ["coder"], "topic": "request", "refs": ["lessons.md"]},
+                          {"from": "month_end", "to": ["coder"], "topic": "note", "refs": ["ideas/x1.md"]})
+        self.assertEqual(SV.handle_requests(st, msgs, post, q), 5)
+        self.assertTrue(st["ideas"]["x1"]["priority"])
+        self.assertNotIn("priority", st["ideas"]["x2"])
+        self.assertEqual(q, [{"id": 3, "from": "month_end", "card": "x2"}])        # one waiting per requester
+        self.assertIn("already have an early review", posted[3][3])
+        self.assertIn("no known card", posted[4][3])
+        self.assertTrue(all(p[5] == k + 1 for k, p in enumerate(posted)))           # each answers its request
+        self.assertEqual(SV.handle_requests(st, msgs, post, q), 0)                  # seen once only
+
+    def test_librarian_answers_once_from_the_files(self):
+        import services as SV
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "data"))
+            with open(os.path.join(root, "data", "e.csv"), "w") as f:
+                f.write("time,close\n2022-01-01 00:00,1\n2022-01-02 00:00,2\n2026-10-31 23:00,3\n")
+            posted = []
+            post = lambda *a: posted.append(a)
+            msgs = self._msgs({"from": "letf_close", "to": ["librarian"], "topic": "question", "body": "which file has close?"})
+            SV.answer_librarian({}, msgs, post, ["data/e.csv", "data/f.csv"], {"data/e.csv": "time, close"}, root, "2026-11-01")
+            self.assertEqual(len(posted), 1)
+            self.assertEqual(posted[0][0], "librarian")
+            self.assertIn("data/e.csv: time, close; rows 2022-01-01 to 2026-10-31", posted[0][3])
+            self.assertNotIn("f.csv", posted[0][3])
+            msgs.append({"id": 2, "from": "librarian", "to": ["letf_close"], "topic": "note", "re": 1, "body": "..", "refs": []})
+            SV.answer_librarian({}, msgs, post, ["data/e.csv"], {}, root, "2026-11-01")
+            self.assertEqual(len(posted), 1)
+
+
+
+class TestCoordinator(TestAllowlist):
+    """Step 4: the Director, as coordinator, creates and steers its own ensembles, never the human's."""
+
+    def setUp(self):
+        super().setUp()
+        make_ensemble(self.repo, "ens_a")                        # the human's
+        with open(os.path.join(self.repo, "agents", "manager.json"), "w") as f:
+            f.write('{"max_ideas": 3, "max_runs": 2, "max_ensembles": 2, "change": "test"}')
+
+    def _brief(self, name, status="open", owner="coordinator", change="scoreboard: index_adds 0 cards in 4 turns"):
+        b = BRIEF.format(name=name, status=status, total=10).replace("owner: greg", f"owner: {owner}")
+        return b.replace("---\nQUESTION", f"change: {change}\n---\nQUESTION") if change else b
+
+    def _apply(self, files):
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(self.sb, rel)), exist_ok=True)
+            self._w(self.sb, rel, text)
+        with contextlib.redirect_stdout(io.StringIO()):
+            return apply_allowlist([self.sb, "--repo", self.repo, "--role", "director", "--agent", "director"])
+
+    def test_creates_one_and_tells_the_human(self):
+        import board, ensembles as EN
+        applied, rejected = self._apply({"ensembles/ens_c/brief.md": self._brief("ens_c")})
+        self.assertEqual(rejected, [])
+        self.assertEqual(EN.all_ensembles(self.repo)["ens_c"]["status"], "open")
+        self.assertIn("ensemble ens_c created by the director", open(os.path.join(self.repo, "agents", "CHANGELOG.md")).read())
+        self.assertEqual(board.read_all(self.repo)[-1]["to"], [board.HUMAN])
+
+    def test_refusals(self):
+        import ensembles as EN
+        human = os.path.join(self.repo, "ensembles", "ens_a", "brief.md")
+        before = open(human).read()
+        for files, why in [
+                ({"ensembles/ens_a/brief.md": self._brief("ens_a", status="closed")}, "owned by greg"),
+                ({"ensembles/ens_d/brief.md": self._brief("ens_d", owner="greg")}, "owner must be coordinator"),
+                ({"ensembles/ens_d/brief.md": self._brief("ens_d", change="")}, "change:"),
+                ({"ensembles/ens_d/brief.md": self._brief("ens_d").replace("lead: analyst", "lead: coder")}, "not an ideas agent"),
+                ({"ensembles/ens_d/brief.md": self._brief("ens_d"),
+                  "agents/manager.json": '{"max_ideas": 3, "max_runs": 2, "max_ensembles": 2, "change": "x"}'}, "ONE change")]:
+            applied, rejected = self._apply(files)
+            self.assertTrue(any(why in r for r in rejected), (why, rejected))
+            for rel in files:
+                os.remove(os.path.join(self.sb, rel))
+        self.assertEqual(open(human).read(), before)
+        self.assertNotIn("ens_d", EN.all_ensembles(self.repo))
+
+    def test_open_cap_then_proposed_and_edit_own(self):
+        import ensembles as EN
+        self._apply({"ensembles/ens_c/brief.md": self._brief("ens_c")})          # 2 open now = max_ensembles
+        self.assertEqual(EN.check_coordinator_brief(self._brief("ens_d"), "ens_d", self.repo, 2)[:9], "already 2")
+        self.assertIsNone(EN.check_coordinator_brief(self._brief("ens_d", status="proposed"), "ens_d", self.repo, 2))
+        self.assertIsNone(EN.check_coordinator_brief(self._brief("ens_c", status="paused"), "ens_c", self.repo, 2))
+        EN.apply_coordinator_brief("ens_c", self._brief("ens_c", status="closed"), self.repo)
+        self.assertEqual(EN.all_ensembles(self.repo)["ens_c"]["status"], "closed")
+        self.assertEqual(len(os.listdir(os.path.join(self.repo, "ensembles", "ens_c", "history"))), 1)
+        EN.save_state("ens_c", {"paused_by": "rule"}, self.repo)
+        self.assertIn("only the human", EN.check_coordinator_brief(self._brief("ens_c"), "ens_c", self.repo, 3))
+
+    def test_records_for_the_director(self):
+        import ensembles as EN
+        md = EN.records_md({"x1": {"by": "ens_a", "stage": "rejected"}}, self.repo)
+        self.assertIn("ens_a: owner greg, status open, lead analyst, turns 0/20", md)
+        self.assertIn("x1 rejected", md)
+
+
+class TestEnsemblesChart(unittest.TestCase):
+    def test_graph_and_page(self):
+        import ensembles_chart as C
+        st = {"agent_log": [{"agent": "analyst"}] * 4 + [{"agent": "ens_a"}],
+              "ideas": {"x1": {"by": "ens_a", "stage": "practice_pass"}, "x2": {"by": "ens_b", "stage": "rejected"}}}
+        msgs = [{"from": "ens_a", "to": ["librarian"]}, {"from": "librarian", "to": ["ens_a"]},
+                {"from": "desk", "to": ["greg", "all"]}, {"from": "ens_b", "to": ["ens_b"]}, {"from": "stranger", "to": ["coder"]}]
+        ens = {"ens_a": {"status": "open"}, "ens_b": {"status": "paused"}}
+        nodes, edges = C.graph(st, msgs, ens, ["analyst", "coder"], ("coder", "librarian"), "greg")
+        self.assertEqual(edges, {("ens_a", "librarian"): 2, ("desk", "greg"): 1, ("coder", "stranger"): 1})
+        self.assertEqual((nodes["ens_a"]["passed"], nodes["ens_b"]["passed"]), (True, False))
+        self.assertEqual((nodes["analyst"]["runs"], nodes["coder"]["kind"], nodes["librarian"]["kind"]), (4, "agent", "service"))
+        html_ = C.page(nodes, edges, "now")
+        self.assertIn('class="edge human"', html_)                       # the human's edges are green
+        self.assertIn('class="ring"', html_)                             # a card past practice
+        self.assertIn("<td>ens_a</td><td>librarian</td><td class=n>2</td>", html_)
+        self.assertNotIn("<script", html_); self.assertNotIn("://", html_)        # no CDN, nothing loaded
 
 if __name__ == "__main__":
     unittest.main()

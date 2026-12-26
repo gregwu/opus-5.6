@@ -35,6 +35,10 @@ prompt, decides what the allowlist copies back):
     whose scoring crashed (no real result exists, so the file may be replaced; the re-score is a new trial)
   - the Director (agents/director.md, locked): after each new rejection study, at most once a day and while no
     CANDIDATE waits, reads the scoreboard (reports/agents.md) and changes ONE agent: edits, creates or retires it
+ENSEMBLES (scripts/ensembles.py, docs/ensembles_step2.md): standing teams with one question each (ensembles/<name>/:
+your brief, the ensemble's private append-only memory, notes, plain-code state). A turn = one run of the brief's lead
+agent; due when open, under its budgets and something is new for it. Stop rule: rejects in a row or total_runs pause
+it and ask you on the board. Free ideas agents (the Analyst) pause while any ensemble is open.
 PARALLEL: agent jobs run in threads, each in a slot with its own Hermes profile (slot 0: ~/.hermes-desk, shared with
 the scheduled Coach and Scout; slot k: ~/.hermes-desk-slot<k+1>), within agents/manager.json: max_ideas (3) different
 ideas worked on at once and max_runs (3) agent runs at once; the Director may change both. Copies of one agent
@@ -268,12 +272,13 @@ def filling():
 AGENT_ACTIONS = (("practice_pass", "skeptic"), ("repair", "repair"), ("new", "quant"))
 
 
-def next_agent_action(ideas, busy=()):
-    """(action, name) of the next idea that needs an agent and none is on it yet; None if none."""
+def next_agent_action(ideas, busy=(), order=None):
+    """(action, name) of the next idea that needs an agent and none is on it yet; None if none.
+    order(names) -> names in queue order (the fair queue, scripts/services.py); default: by name."""
     for stage, action in AGENT_ACTIONS:
-        for n in sorted(ideas):
-            if n not in busy and ideas[n]["stage"] == stage:
-                return action, n
+        names = [n for n in ideas if n not in busy and ideas[n]["stage"] == stage]
+        if names:
+            return action, (order(names) if order else sorted(names))[0]
     return None
 
 
@@ -762,6 +767,7 @@ def step(st, action, name):
             event(st, name, "code run interrupted by a stop: not counted")
             return
         i["coder"] = winner or team[0][0]
+        i.pop("priority", None)
         if winner and os.path.exists(rule_file):
             i["stage"] = "coded"
         elif i["tries"] >= MAX_QUANT_TRIES:
@@ -769,6 +775,8 @@ def step(st, action, name):
         team_txt = f"team of {len(team)} in parallel, " if len(team) > 1 else ""
         event(st, name, f"code try {i['tries']} ({team_txt}{'won by ' + winner if winner else 'no file'}): "
                         f"{' | '.join(notes)} -> {i['stage']}")
+        desk_fact(st, name, f"{name}: coded by {winner}, practice scoring next" if winner else
+                  f"{name}: code try {i['tries']} produced no valid rule file -> {i['stage']}")
     elif action == "repair":
         import desk_agents as DA
         st["agent_runs"] += 1
@@ -800,6 +808,12 @@ def step(st, action, name):
                 i["stage"] = "repair"   # the code crashed, the idea was never measured: a code agent repairs it once
         event(st, name, f"{note} -> {i['stage']}")
         desk_fact(st, name, f"{name}: {note} -> {i['stage']}")
+        if res is not None and i["stage"] in ("practice_pass", "practice_reject"):
+            import board, ensembles as EN
+            why = EN.on_verdict(st, name, i["stage"] == "practice_pass",
+                                post=lambda *a: board.safe_post(*a, root=ROOT), root=ROOT)
+            if why:
+                event(st, i.get("by", "?"), f"ensemble paused by its stop rule: {why}")
     elif action == "skeptic":
         st["agent_runs"] += 1
         p = i["practice"]
@@ -912,6 +926,11 @@ def report(st):
     with open(REPORT, "w") as f:
         f.write("\n".join(rows) + "\n")
     write_scoreboard(st)
+    try:
+        import ensembles_chart
+        ensembles_chart.write(st, ROOT)
+    except Exception as e:
+        log(f"ensembles chart: {type(e).__name__}: {e}")
 
 
 SCORE_RETRIES = 2   # starts of the manager on which a crashed scoring is tried again
@@ -970,6 +989,7 @@ def _tick(st):
     hand_coded(st)
     rescore_engine(st)
     requeue_engine(st)
+    run_services(st)
     did = dispatch(st) > 0 or did
     while not _stop and not os.path.exists(PAUSE):   # scoring and exams: here, one at a time, agents go on meanwhile
         act = next_action(st["ideas"], False, engine_ok=not filling(), busy=busy_names())
@@ -1046,15 +1066,23 @@ def dispatch(st):
     today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
     max_ideas, _ = limits()
     started, up = 0, None
+    import services as SV
+    served_by = SV.served(st, DA.by_of)
+    fair = lambda names: SV.fair_order(names, st["ideas"], served_by, lambda n: DA.by_of(st, n))
     while free_slots() and st["agent_runs"] < MAX_AGENT_RUNS:
         up = vllm_up() if up is None else up
         if not up:
             break
         room = len(ideas_in_work()) < max_ideas
-        act = next_agent_action(st["ideas"], busy_names())
+        act = next_agent_action(st["ideas"], busy_names(), order=fair)
         if act and room:
             n = min(team_size(), len(free_slots()), MAX_AGENT_RUNS - st["agent_runs"]) if act[0] == "quant" else 1
             start_job(st, act[0], act[1], lambda a=act: step(st, *a), n=n)
+            started += 1
+            continue
+        early = next((q for q in st.get("early_reviews", []) if q["card"] not in busy_names()), None)
+        if early and room:
+            start_job(st, "early review", early["card"], lambda q=early: run_early_review(st, q), agent="skeptic")
             started += 1
             continue
         if "director" not in busy_names() and director_due(st, today):
@@ -1063,6 +1091,11 @@ def dispatch(st):
             continue
         if act or not room:   # pipeline work waits for room: no new ideas meanwhile
             break
+        ens = ensemble_due(st, today)
+        if ens:
+            start_job(st, "ensemble turn", ens, lambda e=ens: run_ensemble_turn(st, e, today), agent=ens)
+            started += 1
+            continue
         agent = ideas_agent_due(st, today)
         if agent:
             a = DA.roster(ROOT)[agent]
@@ -1098,9 +1131,89 @@ def refresh_running():
         pass
 
 
-def ideas_agent_due(st, today):
-    """An ideas agent for a free slot: within the day's idle runs, not running now, under its runs_per_day."""
+def run_services(st):
+    """Board requests to the Coder and the Skeptic, and the librarian's answers (scripts/services.py). Plain code."""
+    import board, services as SV
+    try:
+        msgs = board.read_all(ROOT)
+        post = lambda frm, to, topic, body, refs=(), re_=None: board.safe_post(frm, to, topic, body, refs, re_, root=ROOT)
+        SV.handle_requests(st, msgs, post, st.setdefault("early_reviews", []))
+        SV.answer_librarian(st, msgs, post, list(DATASETS.values()), COLUMNS, ROOT, EXAM)
+    except Exception as e:
+        log(f"services: {type(e).__name__}: {e}")
+
+
+def run_early_review(st, q):
+    """The Skeptic reads a card (and its code, if any) BEFORE scoring and answers the requester on the board.
+    It sets no verdict: allowlist role 'review' takes back board messages only."""
     import desk_agents as DA
+    st["agent_runs"] += 1
+    st["early_reviews"] = [x for x in st.get("early_reviews", []) if x["id"] != q["id"]]
+    i = st["ideas"].get(q["card"], {})
+    code = f" and its code backtests/agent_rules/{q['card']}.py" if os.path.exists(
+        os.path.join(ROOT, "backtests", "agent_rules", f"{q['card']}.py")) else ""
+    task = (f"EARLY REVIEW requested on the board (message #{q['id']}) by {q['from']}: read the idea card {i.get('card')}"
+            f"{code}. It has NOT been scored. Look for what would make a result meaningless before anyone spends a trial:"
+            f" a rule that peeks at the future, the wrong data file for the claim (data: {i.get('data')}), a 'forced"
+            f" flow' that doesn't force anyone, too few events to reach 100 trades, a cost (0.2% round trip) the move"
+            f" can't pay, survivor bias, or a repeat of a rejected card in ideas/. Check the data with pandas if useful"
+            f" (it stops before {EXAM}). Answer ONLY on the board: write board/outbox.jsonl with ONE message"
+            f' {{"to": ["{q["from"]}"], "topic": "note", "re": {q["id"]}, "body": "<your findings, at most 2000'
+            f' characters>", "refs": ["{i.get("card")}"]}}. Write no other file. This review sets no verdict.')
+    ok, msg = run_agent("skeptic", task, q["card"], {"MAX_TURNS": "15"}, allow_role="review", agent="skeptic")
+    DA.record_run(st, "skeptic", "early review", ok, name=q["card"], note=msg)
+    event(st, q["card"], f"early review for {q['from']}: {msg}")
+
+
+def ensemble_due(st, today):
+    """The open ensemble (within max_ensembles) whose turn is due and that isn't running now, oldest turn first."""
+    import board, ensembles as EN
+    msgs = board.read_all(ROOT)
+    ens = EN.all_ensembles(ROOT)
+    cap = limits_all().get("max_ensembles", 3)
+    names = EN.open_names(ROOT, limit=cap) if cap else []
+    due = [n for n in names if n not in busy_names()
+           and EN.is_due(n, ens[n], st["ideas"], [m["id"] for m in board.inbox(n, 50, msgs=msgs)], today)]
+    return min(due, key=lambda n: ((ens[n]["state"].get("turns") or [""])[-1], n)) if due else None
+
+
+def limits_all():
+    import desk_agents as DA
+    return DA.settings(ROOT)
+
+
+def run_ensemble_turn(st, name, today):
+    """One turn of an ensemble: its lead agent, the task from scripts/ensembles.py, the 'ensemble' allowlist."""
+    import board, desk_agents as DA, ensembles as EN
+    e = EN.all_ensembles(ROOT)[name]
+    lead = DA.roster(ROOT)[e["meta"]["lead"]]
+    datasets = "; ".join(f"{f} ({COLUMNS[f].split('(')[0].strip() if f != PANEL else 'S&P 500 daily panel'})"
+                         for f in DATASETS.values())
+    seen = max([m["id"] for m in board.inbox(name, 50, root=ROOT)] or [0])
+    task = EN.task(name, e, st["ideas"], board.board_block(name, root=ROOT), datasets, today, root=ROOT)
+    st["agent_runs"] += 1
+    s = e["state"]
+    s.setdefault("turns", []).append(dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
+    s["seen"] = seen
+    EN.save_state(name, s, ROOT)
+    # the task already carries the board block: run_agent adds it only when agent= is given, so post via allow_args
+    ok, msg = run_agent(lead["path"], task, name, agent_env(lead["meta"], firecrawl_up()), allow_role="ensemble",
+                        allow_args=("--agent", name))
+    new = sorted(os.path.basename(p)[:-3] for p in _tl.applied if p.startswith("ideas/"))
+    st.setdefault("card_by", {}).update({n: name for n in new})
+    DA.record_run(st, name, "ensemble", ok, cards=new, note=msg)
+    event(st, f"{name} (ensemble turn {len(s['turns'])})", f"{msg}; new cards: {', '.join(new) or 'none'}")
+    if len(s["turns"]) >= e["meta"]["total_runs"]:
+        EN.pause_by_rule(name, f"all {e['meta']['total_runs']} turns used",
+                         post=lambda *a: board.safe_post(*a, root=ROOT), root=ROOT)
+
+
+def ideas_agent_due(st, today):
+    """An ideas agent for a free slot: within the day's idle runs, not running now, under its runs_per_day.
+    None while any ensemble is open (the free Analyst pauses; the human's decision, 2026-12-26)."""
+    import desk_agents as DA, ensembles as EN
+    if limits_all().get("max_ensembles", 3) and EN.open_names(ROOT):
+        return None
     if st.get("idle_scout_day") == today and st.get("idle_scouts", 0) >= IDLE_SCOUTS_PER_DAY:
         return None
     running = {v["agent"] for v in _slots.values() if v["action"] == "ideas agent"}
@@ -1257,7 +1370,7 @@ It has not been reached: no rule has passed practice, the Skeptic and the exam.
 Read reports/agents.md, reports/rejection_study.md, agents/manager.json and every agents/*.md, then make ONE change:
 either to ONE file agents/<name>.md (edit a prompt, create a new agent, or retire an ideas agent with runs_per_day: 0),
 or to agents/manager.json (the manager's settings, now {settings}: max_ideas 1..6 = different ideas worked on at the
-same time, max_runs 1..6 = agent runs at once; keep its "change" key: one line, why). Several agents (or copies of one,
+same time, max_runs 1..6 = agent runs at once, max_ensembles 0..6 = ensembles open at once; keep its "change" key: one line, why). Several agents (or copies of one,
 parallel: 1..3) run at the same time within those limits, on different ideas or on the same one.
 Locked, never edit or create: {locked}. At most {max_agents} agents. An agent file must keep this exact frontmatter
 (the desk checks it, a bad file is refused):
@@ -1272,7 +1385,29 @@ parallel: 1..3          (optional: copies at once; ideas: same brief, copy k lea
 change: <one line: what you changed and the scoreboard or study number that made you decide>
 ---
 <the prompt: at least a few lines>
-What an agent may hand back is fixed by its kind, not by its prompt. Write nothing but that one file."""
+What an agent may hand back is fixed by its kind, not by its prompt.
+
+OR, as the coordinator, ONE ensemble brief ensembles/<name>/brief.md: an ensemble is a standing team (its lead, an
+ideas agent, takes turns with a memory and notes) on ONE question. Create one, or edit one you own (owner coordinator:
+its question, status open|paused|closed|proposed, budgets). Never a brief the human owns (owner {human}). Open one
+only while fewer than max_ensembles are open, else write status proposed and the human decides. Paused by its stop
+rule = only the human reopens it. The ensembles now:
+{ensembles}
+A brief:
+---
+name: <name, = the folder name>
+owner: coordinator
+status: open | proposed | paused | closed
+lead: <an ideas agent in agents/>
+runs_per_day: 1..4
+total_runs: 1..100
+stop_after_rejects: 1..10
+change: <one line: why, with the scoreboard or study number>
+---
+QUESTION: <one question, with the FORCED FLOW (who must trade, and why) behind it>
+DATA ON THE DESK: <the file(s) and what is missing>
+FIRST STEPS / KILL IT IF: <what would end it>
+Write nothing but that one file."""
 
 
 def run_director(st, today):
@@ -1283,14 +1418,15 @@ def run_director(st, today):
     st["agent_runs"] += 1
     write_scoreboard(st)
     s_ = DA.settings(ROOT)
+    import board, ensembles as EN
     task = DIRECTOR_TASK.format(goal=DA.GOAL, locked=", ".join(sorted(DA.LOCKED)), max_agents=DA.MAX_AGENTS,
-                                settings=", ".join(f"{k} {v}" for k, v in s_.items()))
+                                settings=", ".join(f"{k} {v}" for k, v in s_.items() if k != "change"),
+                                human=board.HUMAN, ensembles=EN.records_md(st["ideas"], ROOT))
     with open(os.path.join(ROOT, "agents", "director.md"), encoding="utf-8") as f:
         meta, _ = DA.parse(f.read())
     env = {"MAX_TURNS": meta.get("max_turns", "20"), "LOCAL_AGENT_TOOLS": "file", "LOCAL_AGENT_NO_DATA": "1"}
     ok, msg = run_agent(os.path.join(ROOT, "agents", "director.md"), task, "director", env, allow_role="director",
                         agent="director")
-    import board
     board.safe_post(board.DESK, ["all"], "result", f"Director: {msg}", root=ROOT)
     DA.record_run(st, "director", "director", ok, note=msg)
     event(st, "director", f"{msg} (agents/CHANGELOG.md)")

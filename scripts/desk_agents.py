@@ -23,6 +23,7 @@ Manager settings, agents/manager.json (the Director may change them as its ONE c
     max_ideas: 3     # 1..6: different ideas worked on at the same time (a card being coded, repaired or reviewed,
                      #   or one ideas agent's brief; copies of one agent on the same idea count once)
     max_runs: 3      # 1..6: agent runs at the same time (copies included; vLLM queues what its --max-num-seqs can't take)
+    max_ensembles: 3 # 0..6: open ensembles that take turns (scripts/ensembles.py); free ideas agents pause while any is open
     change: why
 Agents run in parallel within those limits (different agents on different ideas, or copies of
 one agent on the same idea). The Director (agents/director.md, LOCKED: only you edit it) reads the goal, the scoreboard (reports/agents.md) and
@@ -42,8 +43,8 @@ MAX_AGENTS = 8          # ideas + code agents in agents/ (retired ones count: re
 MAX_PROMPT_BYTES = 8_000
 MAX_COPIES = 3
 SETTINGS = "agents/manager.json"
-SETTING_BOUNDS = {"max_ideas": (1, 6), "max_runs": (1, 6)}
-SETTING_DEFAULTS = {"max_ideas": 3, "max_runs": 3}
+SETTING_BOUNDS = {"max_ideas": (1, 6), "max_runs": (1, 6), "max_ensembles": (0, 6)}
+SETTING_DEFAULTS = {"max_ideas": 3, "max_runs": 3, "max_ensembles": 3}
 
 
 def settings(root=ROOT):
@@ -218,7 +219,8 @@ def scoreboard(st, r):
         passed = [n for n, i in ideas.items() if i["stage"] in ("practice_pass", "accepted", "skeptic_rejected",
                                                                "exam_reject", "CANDIDATE", "exam_done")]
         runs = [x for x in log if x["agent"] == s]
-        rows.append({"agent": s, "kind": r[s]["meta"]["kind"] if s in r else "source",
+        rows.append({"agent": s, "kind": r[s]["meta"]["kind"] if s in r else
+                     ("ensemble" if os.path.exists(os.path.join(ROOT, "ensembles", s, "brief.md")) else "source"),
                      "active": s not in r or int(r[s]["meta"].get("runs_per_day", 1)) > 0,
                      "runs": len(runs), "cards": len(ideas), "tested": len(tested),
                      "best_t": max((p["t"] for p in tested), default=None),

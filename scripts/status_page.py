@@ -426,6 +426,28 @@ def fmt(t):
     return t.strftime("%a %Y-%m-%d %H:%M UTC") if t else "–"
 
 
+def ensembles_section(root, ideas):
+    """One row per ensemble (scripts/ensembles.py): status, lead, turns, cards, best practice t, rejects in a row."""
+    import ensembles as EN
+    ens = EN.all_ensembles(root)
+    if not ens:
+        return ""
+    rows = []
+    for n, e in ens.items():
+        s, m = e["state"], e["meta"]
+        mine = [i for i in ideas.values() if i.get("by") == n]
+        ts = [i["practice"]["t"] for i in mine if "t" in (i.get("practice") or {})]
+        status = e["status"] + (f" ({s['paused_by']})" if s.get("paused_by") else "") + (f" ({e['error']})" if e["error"] else "")
+        rows.append([f"<b>{E(n)}</b>", badge("OK" if e["status"] == "open" else e["status"]) + f" {E(status)}",
+                     E(m.get("lead", "?")), f"{len(s.get('turns', []))}/{m.get('total_runs', '?')} ({m.get('runs_per_day', '?')}/day)",
+                     str(len(mine)), f"{max(ts):.2f}" if ts else "-", str(s.get("rejects_in_row", 0)),
+                     E((s.get("turns") or ["never"])[-1].replace("T", " ")[:16])])
+    return ("<h2>Ensembles</h2><p class=m>Standing teams, one question each (ensembles/&lt;name&gt;/brief.md is yours). "
+            "Control: <code>python scripts/ensembles.py list|open|pause|close &lt;name&gt;</code> · "
+            "<a href=\"ensembles.html\">who talks to whom (chart)</a></p>"
+            + table(["Ensemble", "Status", "Lead", "Turns", "Cards", "Best practice t", "Rejects in a row", "Last turn (UTC)"], rows))
+
+
 def board_section(root, n=15):
     """Open questions to you first, then the last n board messages (scripts/board.py). Desk facts vs agent claims."""
     import board
@@ -613,6 +635,7 @@ def build(now):
             if l.startswith("rejected:") or "failed" in l:
                 warnings.append(f"Nightly Coach: {l}")
 
+    out.append(ensembles_section(ROOT, json.loads(read("reports/manager_state.json") or "{}").get("ideas", {})))
     out.append(board_section(ROOT))
 
     # agent runs

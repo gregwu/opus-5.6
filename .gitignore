@@ -15,3 +15,5 @@ reports/status.html
 reports/status.html.*
 data/minute/
 data/minute_sip/
+ensembles/*/state.json
+reports/ensembles.html

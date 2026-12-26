@@ -1,4 +1,4 @@
-# Agent ensembles for the desk (design, not built yet)
+# Agent ensembles for the desk (design; steps 1-5 built 2026-12-26, see Build order)
 
 Modelled on METR's picture of 1,007 agent ensembles: long-lived teams that each own one piece of work, talk to each
 other on a shared message board, and talk to the humans who own them. This adapts that shape to the desk: local
@@ -112,3 +112,16 @@ It is built from `board/messages.jsonl` and `state.json`, with d3 or plain SVG.
 3. **Services:** Coder and Skeptic take board requests; the data librarian.
 4. **Coordinator:** the Director opens, merges and closes ensembles and moves budget.
 5. **Picture:** the METR-style chart on the status page.
+
+As built (2026-12-26):
+1. `scripts/board.py`, `scripts/transcripts.py` (the Skeptic proof check), escalation flags in `apply_allowlist.py`.
+2. `scripts/ensembles.py`, `ensembles/{index_adds,letf_close,month_end}` (the human's briefs; month-end flows took the
+   place of the ETH funding one), `max_ensembles` in `agents/manager.json`; plan in `docs/ensembles_step2.md`.
+3. `scripts/services.py`: requests to `coder` (front of the code queue) and `skeptic` (an early review, allowlist role
+   `review`: board messages only, no verdict); the `librarian` answers from the files in plain code; fair queue by
+   source (least served first).
+4. The Director as coordinator: `ensembles/<name>/brief.md` with `owner: coordinator` as its ONE change; never the
+   human's briefs; opens one only under `max_ensembles` (else `proposed`); a stop-rule pause only the human lifts.
+   Merging ensembles and moving budget between them are not built (it can close one and open another).
+5. `scripts/ensembles_chart.py` → `reports/ensembles.html` (plain SVG, no CDN), rebuilt with each manager report,
+   linked from the status page's Ensembles section.
