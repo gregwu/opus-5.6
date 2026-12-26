@@ -649,6 +649,51 @@ def score_note(res, data, mode):
 MAX_VARIANTS = 12
 
 
+MINUTE_EXAMPLE = '''import numpy as np
+import pandas as pd
+from backtests.minute_tools import bars, to_minutes, pt_minutes, pt_date
+
+
+def rule_NAME(d, tf=5):
+    b = bars(d, tf)                          # complete tf-minute bars, each on the 1m bar whose close completes it
+    if len(b) < 3:
+        return pd.Series(0.0, index=d.index)
+    t = pt_minutes(b.index).to_numpy()       # Pacific minutes after midnight at each bar's close (06:30 PT = 390)
+    day = pt_date(b.index).to_numpy()
+    c = b["close"]
+    ema = c.ewm(span=20, adjust=False).mean()                 # EXAMPLE indicator: replace with the card's
+    up = ((c > ema) & (c.shift(1) <= ema.shift(1))).to_numpy()   # entry EVENT on bar i, uses bars <= i only
+    dn = ((c < ema) & (c.shift(1) >= ema.shift(1))).to_numpy()   # exit EVENT on bar i
+    can_enter = (t >= 360) & (t <= 540)                       # entry window 06:00-09:00 PT (bar close times)
+    pos = np.zeros(len(b))
+    held, traded, last_day = False, False, None
+    for i in range(len(b)):                  # a loop over tf bars (not 1m bars) is fast enough
+        if day[i] != last_day:
+            last_day, traded = day[i], False
+        if held and (dn[i] or t[i] >= 780):  # exit event, or the 13:00 PT close: flat from this bar
+            held = False
+        elif not held and not traded and up[i] and can_enter[i]:
+            held, traded = True, True        # one trade per day
+        pos[i] = 1.0 if held else 0.0
+    # The decision of each tf bar holds on every 1m bar until the next tf bar closes; the desk buys or sells at
+    # the NEXT 1m bar's open. Nothing else to shift.
+    return to_minutes(pd.Series(pos, index=b.index), d).fillna(0.0)
+
+
+def make(tf):
+    return lambda d: rule_NAME(d, tf)
+
+
+RULES = {"NAME": rule_NAME}   # a card with Variants adds one key each, e.g. "NAME__1m": make(1)
+'''
+
+
+def minute_example(name):
+    """A complete, runnable minute rule for the Quant to adapt (2026-12-26: three coder tries on a minute card spent
+    their whole run re-deriving how a 5m signal becomes 1m positions and wrote no file)."""
+    return MINUTE_EXAMPLE.replace("NAME", name)
+
+
 def stopped_by_signal(msg):
     """An agent run ended by a stop (restart, shutdown, the human's kill), not by its own failure: the Popen return code
     -15/-9, or 143/137 when local_agent.sh's own TERM trap exits. Timeouts are reported separately and still count."""
@@ -850,6 +895,11 @@ def step(st, action, name):
                     f"Otherwise only import numpy, pandas and math. No file reading, no shift(-k), no centered windows, no"
                     f" statistics over the whole series. Keep it fast (one ticker is ~450k bars): vectorize, no Python loop over"
                     f" every bar unless it is simple. End the file with  RULES = {{\"{name}\": rule_{name}}}.\n"
+                    f"A WORKING EXAMPLE of a minute rule (it runs and passes the desk's checks). Start from it: keep its"
+                    f" structure (bars -> events on tf bars -> one loop for windows, one trade a day and exits -> to_minutes),"
+                    f" replace the EXAMPLE indicator and the up/dn events with the card's, add the card's variants to RULES."
+                    f" The timing is already right; do not re-derive it.\n----- example -----\n{minute_example(name)}"
+                    f"----- end of example -----\n"
                     f"Check it runs: python -c \"import sys; sys.path.insert(0,'.'); import pandas as pd, importlib.util as u;"
                     f" s=u.spec_from_file_location('r','backtests/agent_rules/{name}.py'); m=u.module_from_spec(s);"
                     f" s.loader.exec_module(m); d=pd.read_csv('{MINUTE}/SPY_1m.csv', index_col=0, parse_dates=True);"

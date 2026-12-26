@@ -2129,6 +2129,34 @@ class TestMinutePanel(unittest.TestCase):
         self.assertIn("never retype it", note)
         self.assertIn("MISSPELLED", note)
 
+    def test_the_minute_rule_example_in_the_quant_task_runs_passes_the_allowlist_and_never_peeks(self):
+        import desk_manager as D
+        from apply_allowlist import check_rule
+        n = "ex_rule"
+        src = D.minute_example(n)
+        with tempfile.TemporaryDirectory() as box, tempfile.TemporaryDirectory() as repo:
+            os.makedirs(os.path.join(box, "backtests", "agent_rules"))
+            with open(os.path.join(box, "backtests", "agent_rules", f"{n}.py"), "w") as f:
+                f.write(src)
+            self.assertIsNone(check_rule(f"backtests/agent_rules/{n}.py", box, repo, n))
+        ns = {}
+        exec(compile(src, "example", "exec"), ns)
+        rng = np.random.default_rng(3)
+        idx = pd.DatetimeIndex([t for day in pd.date_range("2026-01-05", periods=6, freq="B")
+                                for t in pd.date_range(day + pd.Timedelta(hours=9), periods=900, freq="min")])
+        c = 100 * np.exp(np.cumsum(rng.normal(0, 0.002, len(idx))))
+        d = pd.DataFrame({"open": c, "high": c * 1.001, "low": c * 0.999, "close": c, "volume": 100.0}, index=idx)
+        x = ns["RULES"][n](d)
+        self.assertEqual(len(x), len(d))
+        self.assertTrue(set(x.unique()) <= {0.0, 1.0})
+        self.assertGreater(int((x.diff() > 0).sum()), 0)                       # it trades
+        for cut in (1000, 2500, 4000):
+            pd.testing.assert_series_equal(ns["RULES"][n](d.iloc[:cut]), x.iloc[:cut])   # no peeking
+        pt = pd.Series(x.index[(x.diff() > 0).to_numpy()]).dt.tz_localize("UTC").dt.tz_convert("America/Los_Angeles")
+        mins = pt.dt.hour * 60 + pt.dt.minute + 1                               # PT minute at the deciding bar's close
+        self.assertTrue(((mins >= 360) & (mins <= 540)).all())                  # 06:00-09:00 PT
+        self.assertEqual(int(pt.dt.date.value_counts().max()), 1)               # one trade a day
+
     def test_a_stopped_agent_run_is_not_counted_as_a_failed_try(self):
         # local_agent.sh traps TERM and exits 143, so a kill never showed as -15 and the try counted (2026-12-26)
         import desk_manager as D
