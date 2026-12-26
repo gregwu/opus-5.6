@@ -24,7 +24,7 @@ BLOCKERS: anything only a person can fix (a card with no data, an agent that fai
 down, a CANDIDATE waiting for your decision...) is listed with what to do at the top of reports/manager.md,
 in reports/manager_state.json["blockers"], and as a warning on the status page.
 State: reports/manager_state.json. Report: reports/manager.md. Heartbeat: logs/manager_heartbeat.
-Timed jobs (paper step, Coach, refresh, re-score, Scout, status page): scripts/desk_schedule.py, run from a thread here
+Timed jobs (paper step, Coach, refresh, minute-cache top-up, re-score, Scout, status page): scripts/desk_schedule.py, run from a thread here
 (no cron), each as its own systemd user unit desk-job-<key>.
 
 ENGINE ideas (intraday, imported from rustish strategies/lab): no Quant step. The frozen spec in

@@ -6,7 +6,7 @@
 Reads only local files and two localhost health endpoints. Every piece of text that came from a file or an
 agent is HTML-escaped (journal entries and lessons are model output). The desk manager regenerates it every 10 minutes (desk_schedule.py) and its Running now section every minute.
 """
-import argparse, ast, csv, urllib.parse, datetime as dt, glob, html, json, os, re, sys, urllib.request
+import argparse, ast, csv, io, urllib.parse, datetime as dt, glob, html, json, os, re, sys, urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
@@ -17,7 +17,7 @@ UTC = dt.timezone.utc
 # shows WAITING instead of NEVER RAN.
 import desk_schedule  # noqa: E402  (same folder)
 WEEKDAYS = range(5)
-SINCE = {"nightly_coach": "2026-12-25T19:20", "nightly_refresh": "2026-12-25T21:30",
+SINCE = {"nightly_coach": "2026-12-25T19:20", "nightly_refresh": "2026-12-25T21:30", "minute_cache": "2026-12-26T00:00",
          "weekly_rescore": "2026-12-25T21:30", "scout_weekly": "2026-12-25T21:30"}
 SCHEDULES = {j["name"]: {"log": j["log"], "slots": j["slots"], "days": j["days"],
                          **({"since": SINCE[k]} if k in SINCE else {})}
@@ -184,37 +184,92 @@ def manager_health(now, beat, unit_state, current):
 
 
 def fill_progress(log_text):
-    """(done, total, current spec) from a fill_minute_cache.sh log. Pure (tested)."""
-    m = re.search(r"for (\d+) specs", log_text or "")
+    """(done, total, current spec) of the LAST run in a fill_minute_cache.sh log (the nightly log appends). Pure."""
+    log_text = (log_text or "")
+    k = log_text.rfind("\nfilling ")
+    log_text = log_text[k + 1:] if k >= 0 else log_text
+    m = re.search(r"for (\d+) specs", log_text)
     lines = [l for l in (log_text or "").splitlines() if l.startswith("-- ")]
     done = sum(1 for l in lines if "{" in l or "FAILED" in l)
     current = lines[-1].split()[1] if lines and "{" not in lines[-1] and "FAILED" not in lines[-1] else ""
     return done, int(m.group(1)) if m else 0, current
 
 
-def running_now(now, state, procs, fill_lock_pid_alive, fill_log):
-    """Rows [what, detail, since] for work in progress. Pure: process list and files are passed in.
-    procs: [(pid, elapsed_seconds, args)]."""
+def typical_secs(agent_runs_csv, last=20):
+    """{role: median seconds} of each role's last `last` successful local-agent runs (logs/agent_runs.csv)."""
+    by = {}
+    for r in csv.DictReader(io.StringIO(agent_runs_csv or "")):
+        try:
+            if r["exit"] == "0":
+                by.setdefault(r["role"], []).append(int(r["seconds"]))
+        except (KeyError, ValueError):
+            continue
+    out = {}
+    for role, xs in by.items():
+        xs = sorted(xs[-last:])
+        out[role] = xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) // 2
+    return out
+
+
+def eta(now, started, typical):
+    """Estimated finish from a start time and a typical length (seconds); None = not measured."""
+    if typical is None:
+        return "not measured"
+    end = started + dt.timedelta(seconds=typical)
+    tip = f"typical {hm(typical / 60)}"
+    if end <= now:
+        return f"overdue ({tip})"
+    return f"~{left_min(now, end)} left ({tip})"
+
+
+def hm(minutes):
+    """2 h 25 min · 40 min · 3 h"""
+    h, m = divmod(max(1, round(minutes)), 60)
+    return f"{h} h {m} min" if h and m else f"{h} h" if h else f"{m} min"
+
+
+def left_min(now, end):
+    return hm((end - now).total_seconds() / 60)
+
+
+def running_now(now, state, procs, fill_lock_pid_alive, fill_log, typical=None, fill_started=None):
+    """Rows [what, detail, running for, estimated finish] for work in progress. Pure: process list and files
+    are passed in. procs: [(pid, elapsed_seconds, args)]. typical: {agent role: median seconds}.
+    fill_started: when the minute-cache fill began (its lock file's time)."""
+    typical = typical or {}
     rows = []
     cur = state.get("current")
     if cur:
         since = dt.datetime.fromisoformat(cur["since"])
-        rows.append(["Desk manager step", f"{cur['action']} · {cur['name']}", f"{fmt(since)} ({int((now - since).total_seconds() // 60)} min)"])
+        rows.append(["Desk manager step", f"{cur['action']} · {cur['name']}",
+                     f"{fmt(since)} ({hm((now - since).total_seconds() / 60)})",
+                     eta(now, since, typical.get(cur["action"]))])   # quant / skeptic: the agent's typical run
     for pid, secs, args in procs:
+        started = now - dt.timedelta(seconds=secs)
         if AGENT_PROC.match(args):
             parts = args.split("local_agent.sh", 1)[1].split()
             role = parts[0] if parts else "?"
             idea = re.search(r"ideas/([a-z0-9_]+)\.md|reviews/([a-z0-9_]+)\.md", args)
-            rows.append([f"Local agent ({role})", (idea.group(1) or idea.group(2)) if idea else "", f"{secs // 60} min"])
+            rows.append([f"Local agent ({role})", (idea.group(1) or idea.group(2)) if idea else "", hm(secs / 60),
+                         eta(now, started, typical.get(role))])
         elif args.split()[0].endswith("/desk_export"):
             spec = re.search(r"--spec \S*?([A-Za-z0-9_.-]+)\.json", args)
             uni = re.search(r"--universe (\S+)", args)
-            mode = "cache fill" if "--prefetch-only" in args else "engine run"
-            rows.append([f"rustish engine ({mode})", f"{spec.group(1) if spec else '?'} · {uni.group(1) if uni else '?'}", f"{secs // 60} min"])
+            fill = "--prefetch-only" in args
+            rows.append([f"rustish engine ({'cache fill' if fill else 'engine run'})",
+                         f"{spec.group(1) if spec else '?'} · {uni.group(1) if uni else '?'}", hm(secs / 60),
+                         "one spec of the fill below" if fill else "not measured"])
     if fill_lock_pid_alive:
         done, total, current = fill_progress(fill_log)
+        if fill_started and done >= 3 and total:
+            el = (now - fill_started).total_seconds()
+            end = fill_started + dt.timedelta(seconds=el * total / done)
+            est = f"~{left_min(now, end)} left (rough: {done} of {total} specs at the pace so far; specs differ a lot in size)"
+        else:
+            est = f"not measured yet (needs 3 specs done, {done} so far)"
         rows.append(["Minute-cache fill", f"{done} of {total} specs done" + (f", now {current}" if current else "")
-                     + " · intraday scoring waits for it", ""])
+                     + " · intraday scoring waits for it",
+                     hm((now - fill_started).total_seconds() / 60) if fill_started else "", est])
     return rows
 
 
@@ -240,9 +295,13 @@ def running_section(now):
         filling = True
     except (OSError, ValueError):
         filling = False
-    fill_log = read("logs/fill_minute_cache_practice.log") or read("logs/fill_minute_cache.log")
-    rn = running_now(now, json.loads(read("reports/manager_state.json") or "{}"), procs, filling, fill_log)
-    body = (table(["What", "Detail", "Running for"], [[E(c) for c in r] for r in rn])
+    logs = [p for p in ("logs/fill_minute_cache_practice.log", "logs/fill_minute_cache.log") if os.path.exists(os.path.join(ROOT, p))]
+    fill_log = read(max(logs, key=lambda p: os.path.getmtime(os.path.join(ROOT, p)))) if logs else ""   # the fill running now
+    lock = os.path.join(ROOT, "logs", "minute_cache_fill.lock")
+    started = dt.datetime.fromtimestamp(os.path.getmtime(lock), UTC) if filling and os.path.exists(lock) else None
+    rn = running_now(now, json.loads(read("reports/manager_state.json") or "{}"), procs, filling, fill_log,
+                     typical_secs(read("logs/agent_runs.csv")), started)
+    body = (table(["What", "Detail", "Running for", "Estimated finish"], [[E(c) for c in r] for r in rn])
             if rn else "<p class=m>Nothing running.</p>")
     return (f"{RUN_START}<section id=running><h2>Running now</h2>"
             f"<p class=m>Updated {fmt(now)} · refreshes itself every minute</p>{body}</section>{RUN_END}")

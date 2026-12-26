@@ -631,6 +631,10 @@ class TestEngineIdeas(unittest.TestCase):
         # down 21:25-22:20: each missed job runs once on the way back, status page too
         self.assertEqual(sorted(S.due(fri(21, 25), fri(22, 20))), ["nightly_coach", "nightly_refresh", "status_page"])
         self.assertEqual(S.due(fri(1, 0), fri(23, 0), catch_up=_dt.timedelta(minutes=30)), ["status_page"])  # too old
+        tue = _dt.datetime(2026, 12, 29, 1, 30, 5, tzinfo=U)
+        self.assertEqual(S.due(tue - _dt.timedelta(minutes=1), tue), ["minute_cache", "status_page"])   # after Monday's session
+        mon = _dt.datetime(2026, 12, 28, 1, 30, 5, tzinfo=U)
+        self.assertEqual(S.due(mon - _dt.timedelta(minutes=1), mon), ["status_page"])            # nothing new on Sunday
         sat = _dt.datetime(2026, 12, 26, 13, 0, 5, tzinfo=U)
         self.assertIn("weekly_rescore", S.due(sat - _dt.timedelta(minutes=1), sat))
         self.assertNotIn("soxl_paper", S.due(sat.replace(hour=14, minute=34), sat.replace(hour=14, minute=35)))
@@ -807,6 +811,23 @@ class TestEngineIdeas(unittest.TestCase):
         self.assertIn("1 of 44 specs done, now lab_fade.json", rows[3][1])
         self.assertEqual(len(rows), 4)                                            # the shell that names it is ignored
         self.assertEqual(SP.running_now(now, {}, [], False, ""), [])
+        two = log + "{}\ndone.\n== t fill_minute_cache\nfilling c .. d for 3 specs\n-- z.json SOXL {}\n-- y.json gappers "
+        self.assertEqual(SP.fill_progress(two), (1, 3, "y.json"))                  # the nightly log appends: last run only
+        self.assertEqual([r[3] for r in rows], ["not measured", "not measured", "one spec of the fill below",
+                                                "not measured yet (needs 3 specs done, 1 so far)"])
+        # with history: agent ETA = start + median of that role's successful runs; fill ETA = pace so far
+        csvt = ("started_utc,role,model,exit,seconds,files_changed,transcript\n"
+                "t,quant,m,0,1200,1,x\nt,quant,m,0,3000,0,x\nt,quant,m,0,2400,1,x\nt,quant,m,130,9,0,x\nt,skeptic,m,0,600,1,x\n")
+        typ = SP.typical_secs(csvt)
+        self.assertEqual(typ, {"quant": 2400, "skeptic": 600})
+        log3 = "filling a .. b for 44 specs\n-- a.json X {}\n-- b.json X {}\n-- c.json X FAILED\n-- d.json gappers "
+        rows = SP.running_now(now, {"current": {"action": "skeptic", "name": "x", "since": "2026-12-25T23:20:00+00:00"}},
+                              procs, True, log3, typ, now - _dt.timedelta(minutes=30))
+        self.assertEqual(rows[0][3], "overdue (typical 10 min)")                  # skeptic started 10 min ago
+        self.assertEqual(rows[1][3], "~10 min left (typical 40 min)")             # quant running 30 of 40 min
+        self.assertIn("~6 h 50 min left (rough: 3 of 44 specs", rows[3][3])     # 30 min for 3 -> 440 min in all
+        self.assertEqual(rows[3][2], "30 min")
+        self.assertEqual([SP.hm(x) for x in (0.2, 40, 60, 145)], ["1 min", "40 min", "1 h", "2 h 25 min"])
 
     def test_status_page_shows_engine_specs_and_rows(self):
         import json as _j

@@ -4,6 +4,8 @@
 #
 #   scripts/fill_minute_cache.sh                      # the exam window: 2026-11-01 .. yesterday
 #   scripts/fill_minute_cache.sh 2024-04-01 2026-10-31   # practice gaps too (much bigger: hours, many requests)
+# The desk manager runs the first form nightly (scripts/desk_schedule.py, job minute_cache, 01:30 UTC Tue-Sat), so the
+# exam window's newest session is cached before any exam run reads it offline.
 #
 # Keys: DATABASE_URL and the PAPER Alpaca keys (market data only; they can't trade real money) from the desk's private
 # file ~/.config/opus-desk/desk.env (mode 600, outside every repo and agent sandbox). Only those, PATH and the cache
@@ -36,8 +38,16 @@ done
 
 # while this runs, the desk manager postpones intraday (engine) scoring: a half-filled cache would skew results
 LOCK="$ROOT/logs/minute_cache_fill.lock"
+# one fill at a time (two would write the same cache files): skip if another holds the lock with a live pid
+exec 8>"$LOCK.flock"
+other="$(cat "$LOCK" 2>/dev/null || true)"
+if ! flock -n 8 || { [ -n "$other" ] && kill -0 "$other" 2>/dev/null; }; then
+  echo "== $(date -u +%FT%TZ) fill_minute_cache $FROM .. $TO: another fill is running (pid ${other:-?}): skipped"
+  exit 0
+fi
 echo $$ > "$LOCK"
 trap 'rm -f "$LOCK"' EXIT
+echo "== $(date -u +%FT%TZ) fill_minute_cache $FROM .. $TO"
 
 # every intraday idea the desk can import: frozen copies on the desk first, then the rest of rustish's lab
 mapfile -t JOBS < <(cd "$ROOT" && .venv/bin/python - <<'EOF'

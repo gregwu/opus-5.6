@@ -25,6 +25,10 @@ JOBS = {
                       "slots": [(30, (21,))], "days": WEEKDAYS, "cmd": "scripts/nightly_coach.sh"},
     "nightly_refresh": {"name": "Nightly data refresh", "log": "logs/nightly_refresh.log",
                         "slots": [(15, (22,))], "days": WEEKDAYS, "cmd": "scripts/nightly_refresh.sh"},
+    # top up rustish's minute cache for the exam window (2026-11-01 .. yesterday) after each session, so an exam run
+    # (offline) reads the newest days too; skips itself while another fill runs
+    "minute_cache": {"name": "Nightly minute-cache top-up", "log": "logs/fill_minute_cache.log",
+                     "slots": [(30, (1,))], "days": (1, 2, 3, 4, 5), "cmd": "scripts/fill_minute_cache.sh"},
     "weekly_rescore": {"name": "Weekly re-score", "log": "logs/weekly_rescore.log",
                        "slots": [(0, (13,))], "days": (5,), "cmd": ".venv/bin/python scripts/weekly_rescore.py"},
     "scout_weekly": {"name": "Weekly Scout", "log": "logs/scout_weekly.log",
