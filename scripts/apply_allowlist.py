@@ -204,6 +204,24 @@ def rule_keys_error(keys, name, variants=0):
     return None
 
 
+def memory_change_hint(old, new):
+    """Why an ensemble's memory.md was refused, and what to do instead (2026-12-26: a lead rewrote an old line three
+    turns in a row, told only 'append-only', and every turn's lessons were lost)."""
+    o, n = old.splitlines(), new.splitlines()
+    k = next((i for i, (a, b) in enumerate(zip(o, n)) if a != b), min(len(o), len(n)))
+    line = o[k] if k < len(o) else ""
+    return (f"memory is append-only: you changed or removed old line {k + 1} ({line[:80]!r}), so NOTHING was saved. "
+            "Keep every old line exactly as it is (copy the file, then add at the END only) and correct a wrong line "
+            "with a new line below it, e.g. 'CORRECTION (turn N): <what is right now, with numbers>'.")
+
+
+def next_note_name(notes_dir, day):
+    """The next free notes/<day>-<n>.md name."""
+    have = [int(m.group(1)) for f in (os.listdir(notes_dir) if os.path.isdir(notes_dir) else [])
+            if (m := re.fullmatch(re.escape(day) + r"-(\d+)\.md", f))]
+    return f"{day}-{max(have, default=0) + 1}.md"
+
+
 def check_rule(rel, sandbox, repo, name, update=False):
     import ast
     if rel != f"backtests/agent_rules/{name}.py":
@@ -274,7 +292,8 @@ def check_ensemble_file(rel, sandbox, repo, ens):
     mem = os.path.join(repo, base, "memory.md")
     if re.fullmatch(r"notes/\d{4}-\d{2}-\d{2}-\d+\.md", sub):
         if os.path.exists(os.path.join(repo, rel)):
-            return f"{rel}: notes are never overwritten", None
+            return (f"{rel}: notes are never overwritten; write a NEW note "
+                    f"{base}notes/{next_note_name(os.path.join(repo, base, 'notes'), sub[6:16])}"), None
         if os.path.getsize(os.path.join(sandbox, rel)) > MAX_CODE_BYTES:
             return f"{rel}: larger than {MAX_CODE_BYTES} bytes", None
         return None, "new"
@@ -282,7 +301,7 @@ def check_ensemble_file(rel, sandbox, repo, ens):
         old = read(mem) if os.path.exists(mem) else ""
         new = read(os.path.join(sandbox, rel))
         if not new.startswith(old):
-            return f"{rel}: memory is append-only (the old text was changed)", None
+            return f"{rel}: {memory_change_hint(old, new)}", None
         lines = [l for l in new[len(old):].splitlines() if l.strip()]
         if not lines:
             return f"{rel}: nothing new", None

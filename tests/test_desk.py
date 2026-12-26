@@ -2157,6 +2157,20 @@ class TestMinutePanel(unittest.TestCase):
         self.assertTrue(((mins >= 360) & (mins <= 540)).all())                  # 06:00-09:00 PT
         self.assertEqual(int(pt.dt.date.value_counts().max()), 1)               # one trade a day
 
+    def test_memory_and_note_refusals_say_what_to_do_instead(self):
+        from apply_allowlist import memory_change_hint, next_note_name
+        old = "# memory\n- step 1: 353 of 11,651\n- half 1: 1.6%\n"
+        msg = memory_change_hint(old, old.replace("353 of 11,651", "426 of 14,645") + "- step 2 done\n")
+        self.assertIn("old line 2", msg)
+        self.assertIn("353 of 11,651", msg)
+        self.assertIn("CORRECTION", msg)
+        self.assertIn("old line 3", memory_change_hint(old, "# memory\n- step 1: 353 of 11,651\n"))   # a removed line
+        with tempfile.TemporaryDirectory() as d:
+            for f in ("2026-12-26-1.md", "2026-12-26-4.md", "2026-12-25-9.md"):
+                open(os.path.join(d, f), "w").close()
+            self.assertEqual(next_note_name(d, "2026-12-26"), "2026-12-26-5.md")
+            self.assertEqual(next_note_name(d, "2026-12-27"), "2026-12-27-1.md")
+
     def test_status_page_finds_runs_by_both_log_headers(self):
         # the weekly re-score wrote '== 2026-12-26 13:00 UTC', so the page showed it as NEVER RAN (2026-12-26)
         import status_page as SP
