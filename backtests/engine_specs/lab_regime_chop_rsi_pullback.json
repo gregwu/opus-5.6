@@ -1,0 +1,8 @@
+{
+  "name": "regime_chop_rsi_pullback",
+  "description": "mtf_rsi_pullback on chop days only (SPY regime), flat in up and down regimes.",
+  "strategy": "regime_switch",
+  "settings": { "regimes": { "chop": { "lab": "mtf_rsi_pullback" } } },
+  "origin": { "kind": "manual", "parent": "mtf_rsi_pullback", "note": "picked from the liquid folds' per-regime scores (chop-calm +0.55% / +0.25%)" },
+  "created_at": "2026-10-28T17:14:50Z"
+}

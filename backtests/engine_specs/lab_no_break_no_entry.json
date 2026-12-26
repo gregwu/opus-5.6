@@ -1,0 +1,26 @@
+{
+  "name": "no_break_no_entry",
+  "description": "No break, no entry (trading-platform/no_break_no_entry.md): after the 5m opening candle, with the 5m 9 EMA above the 20 EMA and no large topping wick on the last 5m candle, buy a 1m pullback that dips to VWAP or the 9 EMA and closes back above it, while within 3% of VWAP. Out when a 1m close loses VWAP; 3% stop, 60-minute max hold.",
+  "strategy": "mtf",
+  "settings": {
+    "entry_tf": "1m",
+    "buy": [
+      { "tf": "1m", "ind": "mins_open", "op": "gt", "value": 4.0 },
+      { "tf": "5m", "ind": "ema9_20", "op": "gt", "value": 0.0 },
+      { "tf": "5m", "ind": "top_wick", "op": "lt", "value": 0.5 },
+      { "tf": "1m", "ind": "vwap_dist", "op": "lt", "value": 0.03 },
+      { "tf": "1m", "ind": "reclaim", "op": "gt", "value": 0.5 }
+    ],
+    "sell": [
+      { "tf": "1m", "ind": "vwap_dist", "op": "cross_below", "value": 0.0 }
+    ],
+    "stop_loss_pct": 0.03,
+    "take_profit_pct": 0.0,
+    "max_hold_minutes": 60
+  },
+  "origin": {
+    "kind": "manual",
+    "note": "user's rule set from a small-cap trading video (no_break_no_entry.md), 2026-11-23; indicators vwap_dist/ema9_20/top_wick/mins_open/reclaim added to mtf for it"
+  },
+  "created_at": "2026-11-23T02:00:00+00:00"
+}

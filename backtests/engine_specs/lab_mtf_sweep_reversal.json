@@ -1,0 +1,44 @@
+{
+  "name": "mtf_sweep_reversal",
+  "description": "Daily uptrend, a 1h sweep of the prior 20 bars' low (liquidity grab), 5m MACD histogram turning up.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "ema50_dist",
+        "op": "gt",
+        "tf": "1d",
+        "value": 0.0
+      },
+      {
+        "ind": "sweep_low",
+        "op": "gt",
+        "tf": "1h",
+        "value": 0.5
+      },
+      {
+        "ind": "macd_hist",
+        "op": "cross_above",
+        "tf": "5m",
+        "value": 0.0
+      }
+    ],
+    "entry_tf": "5m",
+    "max_hold_minutes": null,
+    "sell": [
+      {
+        "ind": "macd_hist",
+        "op": "cross_below",
+        "tf": "5m",
+        "value": 0.0
+      }
+    ],
+    "stop_loss_pct": 0.03,
+    "take_profit_pct": 0.0
+  },
+  "origin": {
+    "kind": "manual",
+    "note": "pivot_search-soxl-v1: mtf 1d ema50 1h sweep 5m macd^ out macdv"
+  },
+  "created_at": "2026-10-28T05:57:51.529920Z"
+}

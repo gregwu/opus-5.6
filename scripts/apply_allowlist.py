@@ -20,6 +20,28 @@ Allowed for --role quant --name N (and nothing else; the Quant never logs trials
 Allowed for --role skeptic --name N:
   reviews/N.md                 a NEW file, at most 20 KB, containing [ACCEPTED] or [REJECTED]
 
+Desk-manager agents (agents/*.md, scripts/desk_agents.py): the agent's KIND picks the role, never its prompt.
+Allowed for --role ideas --name AGENT (an ideas agent such as the Analyst):
+  ideas/<name>.md              a NEW card, as for the scout, at most 3 per run; Sources may cite the agent's own
+                               note (reports/analysis/...) instead of a web link
+  reports/analysis/YYYY-MM-DD-AGENT.md   ONE new note, at most 20 KB (what it measured, and how)
+Allowed for --role code --name N [--update] (a code agent such as the Coder):
+  backtests/agent_rules/N.py   as for the quant; with --update (the manager passes it only for a rule whose scoring
+                               crashed, so no real result exists) the existing file may be replaced
+Allowed for --role director:
+  agents/manager.json          OR the manager's settings (max_ideas 1..6, max_runs 1..6, change), bounds checked
+  agents/<name>.md             ONE new or edited agent file per run, valid per scripts/desk_agents.validate (never a
+                               locked name: director, skeptic, coach, quant, scout); the old version goes to
+                               agents/history/ and a line to agents/CHANGELOG.md
+
+Board messages (--role ideas, code or director, with --agent NAME; docs/ensembles.md step 1):
+  board/outbox.jsonl           a NEW sandbox file, at most 10 JSON lines {to, topic, body, refs, re}; topic not
+                               'result' (plain code posts results), body <= 2000 chars, every 'to' a known agent, the
+                               human or 'all', every ref a path in the real repo, re an existing message. 'from' is
+                               set here to --agent, never read from the file. Good lines go on board/messages.jsonl
+                               through scripts/board.py; bad lines are dropped and reported. The file itself is never
+                               copied, and an agent's edit of board/messages.jsonl is rejected like any other file.
+
 The sandbox is a git repo whose first commit is the copy of the desk (scripts/local_agent.sh makes it),
 so "what the agent changed" is `git status` there. The checks compare against the REAL repo at apply
 time, so if the real file changed in the meantime the append no longer lines up and is rejected.
@@ -38,6 +60,8 @@ RULE_OK_IMPORTS = {"numpy", "pandas", "math"}
 RULE_BANNED = {"open", "exec", "eval", "compile", "__import__", "globals", "locals", "vars", "getattr", "setattr",
                "delattr", "input", "breakpoint", "memoryview", "help"}
 MAX_CODE_BYTES = 20_000
+MAX_AGENT_IDEAS = 3
+AGENT_FILE = re.compile(r"^agents/([a-z][a-z0-9_]{1,30})\.md$")
 IDEA_UNTESTED = ("Trial #", "Practice", "Exam (after 2026-11-01)", "Skeptic verdict")
 
 
@@ -98,7 +122,7 @@ def check_trials(tail, repo):
     return None
 
 
-def check_idea(rel, sandbox, repo):
+def check_idea(rel, sandbox, repo, desk_source=False):
     name = IDEA.match(rel).group(1)
     if os.path.exists(os.path.join(repo, rel)):
         return f"{rel}: already exists in the repo; cards are never overwritten"
@@ -117,19 +141,19 @@ def check_idea(rel, sandbox, repo):
     missing = [f for f in IDEA_REQUIRED if not fields.get(f)]
     if missing:
         return f"{rel}: missing {', '.join(missing)}"
-    if not re.search(r"https?://", fields["Sources"]):
-        return f"{rel}: Sources has no http(s) link"
+    if not re.search(r"https?://", fields["Sources"]) and not (desk_source and "reports/analysis/" in fields["Sources"]):
+        return f"{rel}: Sources has no http(s) link" + (" and no reports/analysis/ note" if desk_source else "")
     claimed = [f for f in IDEA_UNTESTED if fields.get(f, "not tested").lower() != "not tested"]
     if claimed:
         return f"{rel}: {', '.join(claimed)} must say 'not tested' (only a real backtest fills them)"
     return None
 
 
-def check_rule(rel, sandbox, repo, name):
+def check_rule(rel, sandbox, repo, name, update=False):
     import ast
     if rel != f"backtests/agent_rules/{name}.py":
         return f"{rel}: the quant may only add backtests/agent_rules/{name}.py"
-    if os.path.exists(os.path.join(repo, rel)):
+    if os.path.exists(os.path.join(repo, rel)) and not update:
         return f"{rel}: already exists; rules are never overwritten (a change is a new rule name)"
     src = read(os.path.join(sandbox, rel))
     if len(src.encode()) > MAX_CODE_BYTES:
@@ -175,32 +199,151 @@ def check_review(rel, sandbox, repo, name):
     return None
 
 
+def check_note(rel, sandbox, repo, agent):
+    if not re.fullmatch(rf"reports/analysis/\d{{4}}-\d{{2}}-\d{{2}}-{re.escape(agent)}(-\d+)?\.md", rel):
+        return f"{rel}: not on the ideas allowlist (a note is reports/analysis/YYYY-MM-DD-{agent}.md)"
+    if os.path.exists(os.path.join(repo, rel)):
+        return f"{rel}: already exists; notes are never overwritten"
+    if os.path.getsize(os.path.join(sandbox, rel)) > MAX_CODE_BYTES:
+        return f"{rel}: larger than {MAX_CODE_BYTES} bytes"
+    return None
+
+
+def check_agent(rel, sandbox, repo):
+    import desk_agents
+    if rel == desk_agents.SETTINGS:   # the manager's settings (max_ideas, max_runs): bounds checked
+        why = desk_agents.validate_settings(read(os.path.join(sandbox, rel)))
+        return f"{rel}: {why}" if why else None
+    m = AGENT_FILE.match(rel)
+    if not m:
+        return f"{rel}: the director may only write agents/<name>.md or agents/manager.json"
+    why = desk_agents.validate(read(os.path.join(sandbox, rel)), m.group(1), director_wrote=True)
+    if why:
+        return f"{rel}: {why}"
+    if not os.path.exists(os.path.join(repo, rel)) and len(desk_agents.roster(repo)) >= desk_agents.MAX_AGENTS:
+        return f"{rel}: already {desk_agents.MAX_AGENTS} agents; retire or edit one instead"
+    return None
+
+
+OUTBOX = "board/outbox.jsonl"
+MAX_POSTS, MAX_POST_BODY, MAX_REFS = 10, 2_000, 5
+
+
+def known_names(repo):
+    import board, desk_agents
+    return set(desk_agents.roster(repo)) | desk_agents.LOCKED | {board.HUMAN, "all"}
+
+
+def check_outbox(sandbox, repo, agent):
+    """(messages to post, reasons for dropped lines) from a sandbox's board/outbox.jsonl. Pure apart from reading."""
+    import board
+    names, ids = known_names(repo), {m["id"] for m in board.read_all(repo)}
+    good, bad = [], []
+    for k, raw in enumerate(read(os.path.join(sandbox, OUTBOX)).splitlines(), start=1):
+        if not raw.strip():
+            continue
+        where = f"{OUTBOX} line {k}"
+        if len(good) >= MAX_POSTS:
+            bad.append(f"{where}: more than {MAX_POSTS} messages in one run")
+            continue
+        try:
+            m = __import__("json").loads(raw)
+        except ValueError:
+            bad.append(f"{where}: not JSON")
+            continue
+        if not isinstance(m, dict) or set(m) - {"to", "topic", "body", "refs", "re"}:
+            bad.append(f"{where}: only to, topic, body, refs, re (from is set by the desk)")
+            continue
+        to = [m["to"]] if isinstance(m.get("to"), str) else m.get("to")
+        refs = m.get("refs") or []
+        if not isinstance(to, list) or not to or any(t not in names or t == agent for t in to):
+            bad.append(f"{where}: 'to' must name known agents, {board.HUMAN} or all (not itself): {to!r}"[:200])
+        elif m.get("topic") not in board.AGENT_TOPICS:
+            bad.append(f"{where}: topic must be one of {', '.join(board.AGENT_TOPICS)}")
+        elif not isinstance(m.get("body"), str) or not m["body"].strip() or len(m["body"]) > MAX_POST_BODY:
+            bad.append(f"{where}: body must be 1..{MAX_POST_BODY} characters")
+        elif not isinstance(refs, list) or len(refs) > MAX_REFS or not all(
+                isinstance(r, str) and not os.path.isabs(r) and ".." not in r.split("/")
+                and os.path.exists(os.path.join(repo, r)) for r in refs):
+            bad.append(f"{where}: refs must be at most {MAX_REFS} existing desk paths")
+        elif m.get("re") is not None and m["re"] not in ids:
+            bad.append(f"{where}: re: no message {m['re']!r}")
+        else:
+            good.append({"to": to, "topic": m["topic"], "body": m["body"], "refs": refs, "re": m.get("re")})
+    return good, bad
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("sandbox")
     ap.add_argument("--repo", default=os.path.join(os.path.dirname(__file__), ".."))
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--role", choices=("coach", "scout", "quant", "skeptic"), default="coach")
-    ap.add_argument("--name", default="", help="the one rule name a quant or skeptic run may write for")
+    ap.add_argument("--role", choices=("coach", "scout", "quant", "skeptic", "ideas", "code", "director"), default="coach")
+    ap.add_argument("--name", default="", help="the one rule name a quant/code/skeptic run may write for; the agent for ideas")
+    ap.add_argument("--update", action="store_true", help="code role: the rule file may be replaced (a crashed rule's repair)")
+    ap.add_argument("--agent", default="", help="ideas/code/director: the agent's name, posted as 'from' on the board")
     a = ap.parse_args(argv)
     repo, sandbox = os.path.abspath(a.repo), os.path.abspath(a.sandbox)
-    applied, rejected, ideas = [], [], 0
-    for rel in changed_files(sandbox):
+    applied, rejected, ideas, notes = [], [], 0, 0
+    changed = changed_files(sandbox)
+    agent_files = [r for r in changed if r.startswith("agents/")]
+    import board
+    if not hasattr(board, "flag"):   # a long-running desk manager imported an older scripts/board.py: use the file's
+        import importlib
+        importlib.reload(board)
+    outbox = OUTBOX in changed and a.role in ("ideas", "code", "director")
+    new_text = {}   # what each file adds (new lines only), for the escalation flags after applying
+    for rel in changed:
+        src = os.path.join(sandbox, rel)
+        if rel == OUTBOX or not os.path.isfile(src):
+            continue
+        old = read(os.path.join(repo, rel)).splitlines() if os.path.isfile(os.path.join(repo, rel)) else []
+        try:
+            new_text[rel] = "\n".join(l for l in read(src).splitlines() if l not in set(old))
+        except UnicodeDecodeError:
+            pass
+    for rel in changed:
+        if rel == OUTBOX and outbox:
+            continue   # after the other files: a message may refer to a card written in this same run
         src = os.path.join(sandbox, rel)
         if os.path.isdir(src) or not os.path.exists(src):
             rejected.append(f"{rel}: deleted or not a file")
             continue
-        if a.role in ("quant", "skeptic"):
+        if a.role in ("quant", "skeptic", "code"):
             if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", a.name):
-                why = "--name is required for the quant and skeptic roles"
-            elif a.role == "quant":
-                why = check_rule(rel, sandbox, repo, a.name)
+                why = "--name is required for the quant, code and skeptic roles"
+            elif a.role in ("quant", "code"):
+                why = check_rule(rel, sandbox, repo, a.name, update=a.role == "code" and a.update)
             else:
                 why = check_review(rel, sandbox, repo, a.name)
             if why is None and not a.dry_run:
                 os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
+                with open(os.path.join(repo, rel), "w" if a.role == "code" and a.update else "x", encoding="utf-8") as f:
+                    f.write(read(src))
+        elif a.role == "ideas":
+            if not re.fullmatch(r"[a-z][a-z0-9_]{1,30}", a.name):
+                why = "--name (the agent) is required for the ideas role"
+            elif IDEA.match(rel):
+                why = check_idea(rel, sandbox, repo, desk_source=True)
+                if why is None and ideas >= MAX_AGENT_IDEAS:
+                    why = f"{rel}: more than {MAX_AGENT_IDEAS} cards in one run"
+                ideas += why is None
+            else:
+                why = check_note(rel, sandbox, repo, a.name)
+                if why is None and notes >= 1:
+                    why = f"{rel}: only one note per run"
+                notes += why is None
+            if why is None and not a.dry_run:
+                os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
                 with open(os.path.join(repo, rel), "x", encoding="utf-8") as f:
                     f.write(read(src))
+        elif a.role == "director":
+            why = check_agent(rel, sandbox, repo)
+            if why is None and len(agent_files) > 1:
+                why = f"{rel}: the director changed {len(agent_files)} agent files; ONE change per run"
+            if why is None and not a.dry_run:
+                import desk_agents
+                print("director:", desk_agents.apply_change(repo, rel, read(src)))
         elif a.role == "scout":
             why = check_idea(rel, sandbox, repo) if IDEA.match(rel) else f"{rel}: not on the scout allowlist"
             if why is None and ideas >= MAX_IDEAS:
@@ -230,6 +373,27 @@ def main(argv=None):
         else:
             why = f"{rel}: not on the allowlist"
         (rejected if why else applied).append(why or rel)
+    if outbox:
+        import board
+        agent = a.agent or a.name
+        if not re.fullmatch(r"[a-z][a-z0-9_]{1,40}", agent) or agent in (board.DESK, board.HUMAN):
+            rejected.append(f"{OUTBOX}: --agent is required (and may not be {board.DESK} or {board.HUMAN})")
+        else:
+            good, bad = check_outbox(sandbox, repo, agent)
+            for m in good:
+                if not a.dry_run:
+                    posted = board.post(agent, m["to"], m["topic"], m["body"], m["refs"], m["re"], root=repo)
+                    board.flag(f"board message #{posted['id']} from {agent}", m["body"], re_id=posted["id"], root=repo)
+            if good:
+                applied.append(f"{OUTBOX}: {len(good)} message(s) posted as {agent}")
+            rejected += bad
+    if not a.dry_run:   # escalation flags on everything this agent got onto the desk (new lines only)
+        import board
+        who = a.agent or a.name or a.role
+        for rel in applied:
+            rel = rel.split(":")[0]
+            if rel in new_text and board.suppression_hits(new_text[rel]):
+                board.flag(f"{rel} (from {who}, role {a.role})", new_text[rel], refs=[rel], root=repo)
     tag = "would apply" if a.dry_run else "applied"
     print(f"{tag}: {', '.join(applied) if applied else 'nothing'}")
     for r in rejected:

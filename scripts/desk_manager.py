@@ -26,6 +26,23 @@ in reports/manager_state.json["blockers"], and as a warning on the status page.
 State: reports/manager_state.json. Report: reports/manager.md. Heartbeat: logs/manager_heartbeat.
 Timed jobs (paper step, Coach, refresh, minute-cache top-up, re-score, Scout, status page): scripts/desk_schedule.py, run from a thread here
 (no cron), each as its own systemd user unit desk-job-<key>.
+GOAL (scripts/desk_agents.GOAL): find an edge, one rule through practice, the Skeptic and its single exam run.
+Agents toward it (agents/*.md, scripts/desk_agents.py; each runs in the local_agent.sh sandbox, and its KIND, not its
+prompt, decides what the allowlist copies back):
+  - ideas agents (the Analyst first): on an idle desk, each up to its runs_per_day, they study why ideas fail
+    (data and practice trade lists, cut before the exam; web evidence) and write at most 3 cards + one note
+  - code agents (the Coder first): code a new card (try 2 goes to the next code agent, if any), and repair ONCE a rule
+    whose scoring crashed (no real result exists, so the file may be replaced; the re-score is a new trial)
+  - the Director (agents/director.md, locked): after each new rejection study, at most once a day and while no
+    CANDIDATE waits, reads the scoreboard (reports/agents.md) and changes ONE agent: edits, creates or retires it
+PARALLEL: agent jobs run in threads, each in a slot with its own Hermes profile (slot 0: ~/.hermes-desk, shared with
+the scheduled Coach and Scout; slot k: ~/.hermes-desk-slot<k+1>), within agents/manager.json: max_ideas (3) different
+ideas worked on at once and max_runs (3) agent runs at once; the Director may change both. Copies of one agent
+(parallel: in its frontmatter) work on the SAME idea: code copies race on one card (first valid file wins), ideas
+copies take the same brief, each leading with a different study finding. Scoring and exams stay one at a time here.
+Learning loop: after every STUDY_EVERY new practice verdicts, scripts/rejection_study.py (plain code) measures why the
+ideas fail (reports/rejection_study.md); the ideas agents and the Director read it. When no ideas agent is due, the web
+Scout (scripts/scout_weekly.sh) looks further.
 
 ENGINE ideas (intraday, imported from rustish strategies/lab): no Quant step. The frozen spec in
 backtests/engine_specs/<name>.json is run by rustish's own simulator (desk_export, built on the rustish desk-export
@@ -35,7 +52,7 @@ entries, rustish's pre-exam guard defaults), all read-only; it writes only the t
 0.1% per side, t-stat per trade above the luck bar, daily-average t > 2, >= 100 trades, rustish's causality check clean.
 Practice = 2024-04-01..2026-10-31, exam = 2026-11-01 onward, once, for the spec whose sha the Skeptic saw.
 """
-import argparse, datetime as dt, glob, hashlib, json, os, re, signal, subprocess, sys, tempfile, time, urllib.request
+import argparse, contextlib, datetime as dt, glob, hashlib, json, os, re, signal, subprocess, sys, tempfile, threading, time, urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
@@ -43,10 +60,12 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 EXAM = "2026-11-01"
 TICK = 600                      # seconds between passes when there is nothing to do
 BUSY_PAUSE = 5                  # seconds between passes while there is work (keep the desk busy)
-MAX_AGENT_RUNS = 24             # local model runs per UTC day (Quant + Skeptic + idle Scout); the Coach and the
+MAX_AGENT_RUNS = 48             # local model runs per UTC day (Quant + Skeptic + idle Scout); the Coach and the
                                 # weekly Scout queue behind the same lock (local_agent.sh waits up to an hour)
 AGENT_BACKLOG = 2               # import more only while fewer ideas than this wait for an agent (Quant / Skeptic)
-IDLE_SCOUTS_PER_DAY = 1         # a Scout run when nothing is left to import or score
+IDLE_SCOUTS_PER_DAY = 8         # Scout runs when nothing is left to import or score: first the improvement Scout
+                                # (answers the latest rejection study), then the web Scout (what moved the markets)
+STUDY_EVERY = 10                # re-run scripts/rejection_study.py after this many new practice verdicts
 MAX_QUANT_TRIES = 2
 AGENT_TIMEOUT = 3600
 SCORE_TIMEOUT = 900
@@ -90,6 +109,87 @@ COLUMNS = {
     "data/SOXL_SOXX_1d.csv": "date (index), close, open, soxx (daily SOXL bars; soxx = SOXX close; NO volume)",
 }
 _stop = False
+
+# --- parallel agent runs ------------------------------------------------------------
+HERMES_BASE = os.path.expanduser(os.environ.get("HERMES_HOME", "~/.hermes-desk"))
+LOCK = threading.Lock()   # the manager state: held by whoever changes it, released around long subprocesses
+_tl = threading.local()   # .held: this thread holds LOCK; .slot: its agent slot; .slots: its job's slots; .applied
+_slots = {}               # slot -> the job in it {"action", "name", "agent", "since"}
+_threads = []
+_wake = threading.Event() # a job finished (or a stop): the main loop looks again now
+
+
+@contextlib.contextmanager
+def locked():
+    LOCK.acquire()
+    _tl.held = True
+    try:
+        yield
+    finally:
+        _tl.held = False
+        LOCK.release()
+
+
+@contextlib.contextmanager
+def released():
+    """Let other threads change the state while this one waits on a subprocess (no-op if it doesn't hold the lock)."""
+    held = getattr(_tl, "held", False)
+    if held:
+        _tl.held = False
+        LOCK.release()
+    try:
+        yield
+    finally:
+        if held:
+            LOCK.acquire()
+            _tl.held = True
+
+
+def slot_home(k):
+    """Each slot has its own Hermes profile (local_agent.sh rewrites the profile per run and locks it). Slot 0 is the
+    default profile, shared with the scheduled Coach and Scout (they queue behind its lock)."""
+    return HERMES_BASE if k == 0 else f"{HERMES_BASE}-slot{k + 1}"
+
+
+def limits():
+    """(max_ideas, max_runs) from agents/manager.json (the Director may change them); DESK_PARALLEL overrides max_runs."""
+    import desk_agents as DA
+    s = DA.settings(ROOT)
+    return s["max_ideas"], int(os.environ.get("DESK_PARALLEL", s["max_runs"]))
+
+
+def free_slots():
+    return [k for k in range(limits()[1]) if k not in _slots]
+
+
+def ideas_in_work():
+    """Different ideas being worked on now (copies on one idea count once; the Director is not an idea)."""
+    return {v["name"] for v in _slots.values() if v.get("idea")}
+
+
+def busy_names():
+    return {v["name"] for v in _slots.values()}
+
+
+def run_parallel(ks, fn):
+    """fn(idx, slot) in one thread per slot, each holding the state lock except inside its subprocesses.
+    Called by a job thread that holds the lock; returns the results in slot order (an exception is returned, not raised)."""
+    res = {}
+    def member(idx, k):
+        with locked():
+            _tl.slot = k
+            try:
+                res[idx] = fn(idx, k)
+            except Exception as e:
+                log(f"agent slot {k}: {type(e).__name__}: {e}")
+                res[idx] = e
+    ts = [threading.Thread(target=member, args=(idx, k), name=f"slot-{k}") for idx, k in enumerate(ks)]
+    for t in ts:
+        t.start()
+    with released():
+        for t in ts:
+            t.join()
+    return [res.get(idx) for idx in range(len(ks))]
 
 
 def log(msg):
@@ -138,7 +238,8 @@ def engine_cmd(spec, universe, frm, to, out, env_file, binary=DESK_EXPORT, cache
     outdir = os.path.dirname(out)
     # desk_export reads strategies/*.json next to where it was compiled (CARGO_MANIFEST_DIR/../../strategies)
     # (binary = <trading-platform>/target/release/desk_export, manifest = <trading-platform>/apps/server)
-    compiled_strategies = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(binary))), "strategies")
+    platform = os.path.dirname(os.path.dirname(os.path.dirname(binary)))
+    compiled_strategies = os.path.join(platform, "strategies")
     ro = [(binary, "/desk/desk_export"), (spec, "/desk/spec.json"), (cache, cache), (cache + "_iex", cache + "_iex"),
           (strategies, compiled_strategies)]
     cmd = ["docker", "run", "--rm", "--read-only", "--network=host", "--memory=24g", "--cpus=8", "--cap-drop=ALL",
@@ -146,6 +247,9 @@ def engine_cmd(spec, universe, frm, to, out, env_file, binary=DESK_EXPORT, cache
     for src, dst in ro:
         if os.path.exists(src):
             cmd += ["-v", f"{src}:{dst}:ro"]
+    # it opens them as <manifest>/../../strategies/...: the kernel walks "..", so apps/server must exist in the
+    # container too (an empty read-only tmpfs), or the strategies/lab sub-specs of a regime spec are not found
+    cmd += ["--tmpfs", f"{os.path.join(platform, 'apps', 'server')}:ro,size=4k"]
     cmd += ["-v", f"{outdir}:/out", "--env-file", env_file, "-e", f"BAR_CACHE_DIR={cache}", "-e", "BAR_CACHE_OFFLINE=1", image,
             "/desk/desk_export", "--spec", "/desk/spec.json", "--universe", universe, "--from", frm, "--to", to,
             "--out", "/out/" + os.path.basename(out), "--session-day", "--flat-at-close"]
@@ -161,20 +265,28 @@ def filling():
         return False
 
 
-def next_action(ideas, agent_ok, engine_ok=True):
+AGENT_ACTIONS = (("practice_pass", "skeptic"), ("repair", "repair"), ("new", "quant"))
+
+
+def next_agent_action(ideas, busy=()):
+    """(action, name) of the next idea that needs an agent and none is on it yet; None if none."""
+    for stage, action in AGENT_ACTIONS:
+        for n in sorted(ideas):
+            if n not in busy and ideas[n]["stage"] == stage:
+                return action, n
+    return None
+
+
+def next_action(ideas, agent_ok, engine_ok=True, busy=()):
     """(action, name) for the next step, deterministic steps first; None when there is nothing to do.
-    engine_ok=False (the minute cache is being filled) holds back practice and exam runs of engine ideas."""
-    order = sorted(ideas)
+    engine_ok=False (the minute cache is being filled) holds back practice and exam runs of engine ideas.
+    busy: ideas an agent is working on right now (skipped)."""
+    order = [n for n in sorted(ideas) if n not in busy]
     for stage, action in (("accepted", "exam"), ("coded", "practice")):
         for n in order:
             if ideas[n]["stage"] == stage and (engine_ok or ideas[n].get("data") != ENGINE):
                 return action, n
-    if agent_ok:
-        for stage, action in (("practice_pass", "skeptic"), ("new", "quant")):
-            for n in order:
-                if ideas[n]["stage"] == stage:
-                    return action, n
-    return None
+    return next_agent_action(ideas, busy) if agent_ok else None
 
 
 def review_verdict(text):
@@ -188,7 +300,8 @@ FIX = {
     "quant_failed": "the Quant agent failed {tries} times ({last}). Code it by hand in backtests/agent_rules/{name}.py, "
                     "or make the rule in {card} simpler",
     "score_failed": "scoring crashed ({last}). Check the rule file and docker image {image}",
-    "skeptic_failed": "the Skeptic agent gave no verdict twice. Review it yourself (or with the Claude Skeptic)",
+    "skeptic_failed": "the Skeptic agent gave no usable verdict twice (none written, or written without running the "
+                      "re-score: reviews/{name}.unverified-*.md). Review it yourself (or with the Claude Skeptic)",
     "changed_after_review": "backtests/agent_rules/{name}.py changed after it was scored: save the change under a new "
                             "rule name (new card), it can't take the exam",
     "CANDIDATE": "PASSED the exam. Your decision: Skeptic review, then promote it in playbook.md or not",
@@ -198,12 +311,17 @@ FIX = {
 }
 
 
-def blockers(ideas, paused=False, model_up=True, firecrawl_up=True, image_ok=True, free_gb=99.0, budget_left=True):
-    """[(name, what to do)] for everything only a person can unblock. Pure: the probes are passed in."""
+def blockers(ideas, paused=False, model_up=True, firecrawl_up=True, image_ok=True, free_gb=99.0, budget_left=True,
+             questions=()):
+    """[(name, what to do)] for everything only a person can unblock. Pure: the probes are passed in.
+    questions: open board questions to you (scripts/board.py open_questions)."""
     out = []
+    for q in questions:
+        out.append((f"question #{q['id']} from {q['from']}",
+                    f"{' '.join(q['body'].split())[:300]} · answer: python scripts/board.py reply {q['id']} \"...\""))
     if paused:
         out.append(("manager", "paused by logs/MANAGER_PAUSE: remove the file to resume"))
-    waiting = [n for n, i in ideas.items() if i["stage"] in ("new", "practice_pass")]
+    waiting = [n for n, i in ideas.items() if i["stage"] in ("new", "practice_pass", "repair")]
     if waiting and not model_up:
         out.append(("vLLM", f"the local model is not answering at {VLLM}, {len(waiting)} idea(s) wait for an agent: "
                             "start it (opus/local-llm.md)"))
@@ -275,6 +393,7 @@ def event(st, name, msg):
 def sync_cards(st):
     """Add every idea card whose rule is not coded yet; cards already in the pipeline keep their stage."""
     import status_page as SP
+    import desk_agents as DA
     coded = {r["name"] for p in glob.glob(os.path.join(ROOT, "backtests", "*.py"))
              for r in SP.rule_catalog(open(p, encoding="utf-8").read())}
     for path in sorted(glob.glob(os.path.join(ROOT, "ideas", "*.md"))):
@@ -288,6 +407,7 @@ def sync_cards(st):
                 event(st, name, f"its data is on the desk now (was blocked on {old.get('data_text', '')[:60]!r}): re-added")
         if name in st["ideas"]:
             st["ideas"][name].setdefault("data_text", fields.get("Data that tests it", "")[:160])
+            st["ideas"][name].setdefault("by", DA.by_of(st, name))
         if name in coded or name in st["ideas"] or not NAME.match(name):
             continue
         data = pick_data(fields.get("Data that tests it", ""))
@@ -298,10 +418,14 @@ def sync_cards(st):
         st["ideas"][name] = {"stage": "new" if data else "blocked", "data": data, "tries": 0,
                              "exam_clean": not fields.get("Exam-clean", "yes").lower().startswith("no"),
                              "data_text": fields.get("Data that tests it", "")[:160],
-                             "card": os.path.relpath(path, ROOT), "rule": fields.get("Rule (ONE sentence)", "")}
+                             "card": os.path.relpath(path, ROOT), "rule": fields.get("Rule (ONE sentence)", ""),
+                             "by": DA.by_of(st, name)}
         if data == ENGINE:   # nothing to code: rustish's simulator runs the frozen spec as-is
             st["ideas"][name].update(stage="coded", spec=spec, universe=universe)
         event(st, name, f"added from {os.path.basename(path)}" + ("" if data else ": BLOCKED, no matching data file"))
+        import board
+        board.safe_post(board.DESK, ["all"], "idea", f"new card {name} by {st['ideas'][name]['by']}"
+                        + ("" if data else ": BLOCKED, its data is not on the desk"), [os.path.relpath(path, ROOT)], root=ROOT)
         if os.path.exists(os.path.join(ROOT, "backtests", "agent_rules", f"{name}.py")):
             st["ideas"][name]["stage"] = "coded"
 
@@ -315,17 +439,26 @@ def vllm_up():
         return False
 
 
-def run_agent(role, task, name, extra_env):
-    """local_agent.sh in its sandbox, then the allowlist copy-back for this role and name. Returns (ok, report)."""
+def run_agent(role, task, name, extra_env, allow_role=None, allow_args=(), agent=None):
+    """local_agent.sh in its sandbox, then the allowlist copy-back for this role and name. Returns (ok, report).
+    role: a .claude/agents name or an agents/*.md path; allow_role: the allowlist role (default: role).
+    agent: the agent's board name: its task gets its Board messages, and its board/outbox.jsonl is posted as it."""
+    if agent:
+        import board
+        task = f"{task}\n\n{board.board_block(agent, root=ROOT)}"
+        allow_args = (*allow_args, "--agent", agent)
     from apply_allowlist import main as apply
     fd, sbfile = tempfile.mkstemp()
     os.close(fd)
-    env = dict(os.environ, LOCAL_AGENT_SANDBOX_FILE=sbfile, LOCAL_AGENT_DATA_BEFORE=EXAM,
+    _tl.applied = []
+    _tl.run = (slot_home(getattr(_tl, "slot", 0)), time.time())   # where and when: scripts/transcripts.py finds the session
+    env = dict(os.environ, LOCAL_AGENT_SANDBOX_FILE=sbfile, LOCAL_AGENT_DATA_BEFORE=EXAM, HERMES_HOME=slot_home(getattr(_tl, "slot", 0)),
                PATH=os.path.expanduser("~/.local/bin") + ":/usr/local/bin:/usr/bin:/bin", **extra_env)
     env.pop("DATABASE_URL", None)
     try:
-        r = subprocess.run([os.path.join(ROOT, "scripts", "local_agent.sh"), role, task], cwd=ROOT, env=env,
-                           capture_output=True, text=True, timeout=AGENT_TIMEOUT)
+        with released():   # the run takes minutes to an hour: other slots and the scorer go on meanwhile
+            r = subprocess.run([os.path.join(ROOT, "scripts", "local_agent.sh"), role, task], cwd=ROOT, env=env,
+                               capture_output=True, text=True, timeout=AGENT_TIMEOUT)
         sandbox = open(sbfile).read().strip()
     except subprocess.TimeoutExpired:
         return False, "agent timed out"
@@ -337,10 +470,59 @@ def run_agent(role, task, name, extra_env):
         return False, f"agent exit {r.returncode} {tail}"
     import contextlib, io
     with contextlib.redirect_stdout(io.StringIO()):
-        applied, rejected = apply([sandbox, "--repo", ROOT, "--role", role, "--name", name])
+        applied, rejected = apply([sandbox, "--repo", ROOT, "--role", allow_role or role, "--name", name, *allow_args])
+    _tl.applied = list(applied)
     import shutil
     shutil.rmtree(sandbox, ignore_errors=True)   # the transcript (<sandbox>.log) stays; the 300 MB copy goes
     return bool(applied), f"applied {applied or 'nothing'}" + (f"; rejected {rejected}" if rejected else "")
+
+
+def agent_env(meta, firecrawl_up=True):
+    """Env for local_agent.sh from an agent's frontmatter: web, data and turns; the exam cut is set by run_agent."""
+    web = meta.get("web") == "yes" and firecrawl_up
+    data = meta.get("data") == "yes"
+    tools = ",".join((["terminal"] if data else []) + ["file"] + (["web"] if web else []))
+    env = {"MAX_TURNS": str(meta.get("max_turns", 25)), "LOCAL_AGENT_TOOLS": tools}
+    if web:
+        env["LOCAL_AGENT_WEB"] = "1"
+    if not data:
+        env["LOCAL_AGENT_NO_DATA"] = "1"
+    return env
+
+
+def firecrawl_up():
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:3002/", timeout=5):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except Exception:
+        return False
+
+
+def code_team(tries, n=1):
+    """[(display name, local_agent role, env)] for up to n code agents that code the SAME card at once: the roster's
+    code agents, each as many copies as its parallel:, starting one further along on each try; the .claude Quant when
+    agents/ has none. The first valid file wins (the allowlist never overwrites it)."""
+    import desk_agents as DA
+    r = DA.roster(ROOT)
+    names = DA.code_agents(r)
+    if not names:
+        return [("quant", "quant", {"MAX_TURNS": "25"})]
+    names = names[(tries - 1) % len(names):] + names[:(tries - 1) % len(names)]
+    seats = [m for m in names for _ in range(DA.parallel(r[m]["meta"]))]
+    return [(m, r[m]["path"], agent_env(r[m]["meta"])) for m in seats[:max(1, n)]]
+
+
+def coder_for(tries):
+    return code_team(tries, 1)[0]
+
+
+def team_size():
+    """How many slots one card's coding may take: the code agents' parallel: added up (1 with no roster)."""
+    import desk_agents as DA
+    r = DA.roster(ROOT)
+    return max(1, sum(DA.parallel(r[m]["meta"]) for m in DA.code_agents(r)))
 
 
 def score(name, data, mode):
@@ -353,7 +535,8 @@ def score(name, data, mode):
            *(["-v", f"{ROOT}/data/sp500_members.csv:/desk/data/sp500_members.csv:ro"] if data == PANEL else []), "-e", "PYTHONDONTWRITEBYTECODE=1", IMAGE,
            "python", "scripts/score_rule.py", f"backtests/agent_rules/{name}.py", name, data, mode, str(trials), "--exam", EXAM]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=SCORE_TIMEOUT)
+        with released():
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=SCORE_TIMEOUT)
         res = json.loads(r.stdout.strip().splitlines()[-1])
         res["trials"] = trials
     except Exception as e:
@@ -411,8 +594,11 @@ def score_engine(name, i, mode):
             f.write(f"DATABASE_URL={db_url()}\n")
         if os.path.exists(out):
             os.remove(out)
-        r = subprocess.run(engine_cmd(os.path.join(ROOT, i["spec"]), i["universe"], frm, to, out, env_file),
-                           capture_output=True, text=True, timeout=ENGINE_TIMEOUT)
+        with released():   # hours: agents in other slots finish and hand back meanwhile
+            r = subprocess.run(engine_cmd(os.path.join(ROOT, i["spec"]), i["universe"], frm, to, out, env_file),
+                               capture_output=True, text=True, timeout=ENGINE_TIMEOUT)
+        if r.returncode != 0 or not r.stdout.strip():
+            raise RuntimeError(f"desk_export exit {r.returncode}")
         summary = json.loads(r.stdout.strip().splitlines()[-1])
         trades = pd.read_csv(out)
     except Exception as e:
@@ -521,7 +707,6 @@ def step(st, action, name):
     if i.get("data") == ENGINE:
         rule_file = os.path.join(ROOT, i["spec"])
     if action == "quant":
-        st["agent_runs"] += 1
         i["tries"] += 1
         if i["data"] == PANEL:
             task = (f"Implement the idea card {i['card']} as ONE new file backtests/agent_rules/{name}.py.\n"
@@ -554,17 +739,56 @@ def step(st, action, name):
                 f" m=u.module_from_spec(s); s.loader.exec_module(m); d=pd.read_csv('{i['data']}', index_col=0, parse_dates=True);"
                 f" x=m.RULES['{name}'](d); print(len(x), x.abs().sum())\"\n"
                 f"Do NOT score it, do NOT log trials, do NOT edit any other file: the desk manager scores it.")
-        ok, msg = run_agent("quant", task, name, {"MAX_TURNS": "25"})
-        if "agent exit -15" in msg or "agent exit -9" in msg:   # stopped by us (restart/shutdown): not the agent's fault
+        import desk_agents as DA
+        slots = getattr(_tl, "slots", None) or [getattr(_tl, "slot", 0)]
+        team = code_team(i["tries"], len(slots))
+        st["agent_runs"] += len(team)
+        out = run_parallel(slots[:len(team)], lambda idx, k: run_agent(
+            team[idx][1], task, name, team[idx][2], allow_role="code" if team[idx][1] != "quant" else "quant",
+            agent=team[idx][0] if team[idx][1] != "quant" else None) + (list(_tl.applied),))
+        notes, winner = [], None
+        for (who, _, _), o in zip(team, out):
+            ok, msg, applied = o if isinstance(o, tuple) else (False, f"crashed: {o}", [])
+            applied = [p for p in applied if p.startswith("backtests/")]   # a board message alone is not a rule
+            beaten = not applied and "rules are never overwritten" in msg and os.path.exists(rule_file)
+            if applied:
+                winner = who
+            DA.record_run(st, who, "code", bool(applied), name=name, note=msg, beaten=beaten)
+            notes.append(f"{who}: {'another copy was first' if beaten else msg}")
+        stopped = all(isinstance(o, tuple) and ("agent exit -15" in o[1] or "agent exit -9" in o[1]) for o in out)
+        if stopped and not winner:   # stopped by us (restart/shutdown): not the agents' fault
             i["tries"] -= 1
-            st["agent_runs"] -= 1
-            event(st, name, "quant run interrupted by a stop: not counted")
+            st["agent_runs"] -= len(team)
+            event(st, name, "code run interrupted by a stop: not counted")
             return
-        if ok and os.path.exists(rule_file):
+        i["coder"] = winner or team[0][0]
+        if winner and os.path.exists(rule_file):
             i["stage"] = "coded"
         elif i["tries"] >= MAX_QUANT_TRIES:
             i["stage"] = "quant_failed"
-        event(st, name, f"quant try {i['tries']}: {msg} -> {i['stage']}")
+        team_txt = f"team of {len(team)} in parallel, " if len(team) > 1 else ""
+        event(st, name, f"code try {i['tries']} ({team_txt}{'won by ' + winner if winner else 'no file'}): "
+                        f"{' | '.join(notes)} -> {i['stage']}")
+    elif action == "repair":
+        import desk_agents as DA
+        st["agent_runs"] += 1
+        i["repairs"] = i.get("repairs", 0) + 1
+        err = (i.get("practice") or {}).get("error", "unknown error")
+        task = (f"backtests/agent_rules/{name}.py (idea card {i['card']}) CRASHED when the desk scored it on {i['data']}"
+                f" (columns {COLUMNS.get(i['data'], '?')}; in this sandbox it stops before {EXAM}).\n"
+                f"The error: {str(err)[:1200]}\n"
+                f"Repair the file in place: keep the rule exactly the same, fix only what crashed. It must still define"
+                f" rule_{name} and end with RULES = {{\"{name}\": rule_{name}}}; only numpy, pandas and math.\n"
+                f"Reproduce the crash first, then check the fix: python scripts/score_rule.py backtests/agent_rules/{name}.py"
+                f" {name} {i['data']} practice 1\n"
+                f"Do NOT log trials, do NOT edit any other file: the desk manager scores it again.")
+        who, role, env = coder_for(1)
+        ok, msg = run_agent(role, task, name, env, allow_role="code", allow_args=("--update",),
+                            agent=who if role != "quant" else None)
+        ok = any(p.startswith("backtests/") for p in _tl.applied)
+        DA.record_run(st, who, "repair", ok, name=name, note=msg)
+        i["stage"] = "coded" if ok else "practice_reject"   # not repaired: the crash stays its result
+        event(st, name, f"{who} repair: {msg} -> {i['stage']}")
     elif action == "practice":
         res, note = score_engine(name, i, "practice") if i["data"] == ENGINE else score(name, i["data"], "practice")
         if res is None:
@@ -572,7 +796,10 @@ def step(st, action, name):
         else:
             i["practice"], i["sha"] = res, sha(rule_file)
             i["stage"] = "practice_pass" if res["pass"] else "practice_reject"
+            if res.get("error") and i["data"] != ENGINE and i.get("repairs", 0) < 1:
+                i["stage"] = "repair"   # the code crashed, the idea was never measured: a code agent repairs it once
         event(st, name, f"{note} -> {i['stage']}")
+        desk_fact(st, name, f"{name}: {note} -> {i['stage']}")
     elif action == "skeptic":
         st["agent_runs"] += 1
         p = i["practice"]
@@ -590,6 +817,8 @@ def step(st, action, name):
                     f" of the open), shorts on stocks you could not borrow? Use pandas on the CSV (group by symbol, month,"
                     f" exit_reason, session). Re-score with: python scripts/score_trades.py"
                     f" backtests/engine_trades/{name}_practice.csv {p.get('trials', 1)}\n"
+                    f"You MUST run that re-score command in the terminal: the desk reads your tool calls and ignores a"
+                    f" verdict from a run that didn't run it and get its output.\n"
                     f"Write ONE new file reviews/{name}.md with your findings and END it with exactly [ACCEPTED] or"
                     f" [REJECTED] plus the reason. Never 'looks promising'. Edit nothing else.")
         else:
@@ -600,17 +829,32 @@ def step(st, action, name):
                 f" full-series statistics, index tricks, fills from later rows)? 3. Is the result plausible, or an artifact"
                 f" (few bars doing all the work, a column misread)? Re-run it yourself on {i['data']} (it stops before {EXAM}):"
                 f" python scripts/score_rule.py backtests/agent_rules/{name}.py {name} {i['data']} practice {p.get('trials', 1)}\n"
+                f"You MUST run that re-score command in the terminal: the desk reads your tool calls and ignores a"
+                f" verdict from a run that didn't run it and get its output.\n"
                 f"Write ONE new file reviews/{name}.md with your findings, citing file and line, and END it with exactly"
                 f" [ACCEPTED] or [REJECTED] plus the reason. Never 'looks promising'. Edit nothing else.")
         ok, msg = run_agent("skeptic", task, name, {"MAX_TURNS": "20"})
         path = os.path.join(ROOT, "reviews", f"{name}.md")
-        verdict = review_verdict(open(path).read()) if os.path.exists(path) else None
+        verdict = None
+        if os.path.exists(path):
+            with open(path) as f:
+                verdict = review_verdict(f.read())
+        if verdict:   # METR: agents "recorded having reviewed transcripts they hadn't read". Check, don't trust.
+            import transcripts
+            proven, why = transcripts.ran_scorer(*getattr(_tl, "run", (slot_home(0), time.time())))
+            if not proven:
+                n = sum(1 for f in glob.glob(os.path.join(ROOT, "reviews", f"{name}.unverified-*.md"))) + 1
+                os.replace(path, os.path.join(ROOT, "reviews", f"{name}.unverified-{n}.md"))   # kept, not used
+                msg += f"; verdict {verdict} IGNORED: {why}"
+                verdict = None
         i["stage"] = {"ACCEPTED": "accepted", "REJECTED": "skeptic_rejected"}.get(verdict, i["stage"])
         if verdict is None:
             i["skeptic_tries"] = i.get("skeptic_tries", 0) + 1
             if i["skeptic_tries"] >= 2:
                 i["stage"] = "skeptic_failed"
         event(st, name, f"skeptic: {msg} -> {i['stage']}")
+        if verdict:
+            desk_fact(st, name, f"{name}: Skeptic verdict {verdict} -> {i['stage']}", extra=[f"reviews/{name}.md"])
     elif action == "exam":
         if i.get("exam"):
             i["stage"] = "exam_done"
@@ -627,13 +871,34 @@ def step(st, action, name):
             i["stage"] = "CANDIDATE" if res and res["pass"] else "exam_reject"
             event(st, name, f"{note} -> {i['stage']}" + (" (Skeptic review, then YOU decide on the playbook)"
                                                            if i["stage"] == "CANDIDATE" else ""))
+            desk_fact(st, name, f"{name}: EXAM {note} -> {i['stage']}")
+
+
+def desk_fact(st, name, text, extra=()):
+    """A result on the board from 'desk' (plain code): to everyone, and named to the agent that wrote the card."""
+    import board
+    i = st["ideas"].get(name, {})
+    to = ["all"] + [w for w in (i.get("by"), i.get("coder")) if w and re.fullmatch(r"[a-z][a-z0-9_]*", w)]
+    refs = [p for p in [i.get("card"), *extra] if p and os.path.exists(os.path.join(ROOT, p))]
+    board.safe_post(board.DESK, list(dict.fromkeys(to)), "result", text, refs, root=ROOT)
 
 
 def report(st):
+    before = st.get("blockers")
+    import board
     st["blockers"] = [{"what": w, "fix": f} for w, f in blockers(st["ideas"], budget_left=st["agent_runs"] < MAX_AGENT_RUNS,
-                                                                  **probes())]
+                                                                  questions=board.open_questions(ROOT), **probes())]
+    new = [b for b in st["blockers"] if b not in (before or []) and not b["what"].startswith("question #")]
+    for b in new if before is not None else []:
+        board.safe_post(board.DESK, ["all"], "result", f"BLOCKER {b['what']}: {b['fix']}"[:1500], root=ROOT)
+    if before is not None and before != st["blockers"]:
+        save_state(st)
+        rebuild_page()   # the page's warnings change now, not at its next 10-minute build
     rows = ["# Desk manager", "", f"Updated {dt.datetime.now(dt.timezone.utc):%Y-%m-%d %H:%M UTC} · agent runs today "
             f"{st['agent_runs']}/{MAX_AGENT_RUNS} · paused: {'yes' if os.path.exists(PAUSE) else 'no'}", "",
+            f"Goal: {__import__('desk_agents').GOAL} Reached: "
+            f"{'YES, a CANDIDATE waits for you' if any(i['stage'] == 'CANDIDATE' for i in st['ideas'].values()) else 'not yet'}"
+            f" (agents and their record: reports/agents.md)", "",
             f"## Blockers: need you ({len(st['blockers'])})", ""]
     rows += [f"- **{b['what']}**: {b['fix']}" for b in st["blockers"]] or ["None. Everything that can move is moving."]
     rows += ["", "## Pipeline", "", "| Idea | Stage | Data | Practice | Exam |", "|---|---|---|---|---|"]
@@ -646,6 +911,19 @@ def report(st):
     rows += ["", "## Recent events", ""] + [f"- {e}" for e in st.get("events", [])[-20:][::-1]]
     with open(REPORT, "w") as f:
         f.write("\n".join(rows) + "\n")
+    write_scoreboard(st)
+
+
+SCORE_RETRIES = 2   # starts of the manager on which a crashed scoring is tried again
+
+
+def retry_failed_scoring(st):
+    """On manager start (a restart usually follows a fix): a score_failed idea runs again, at most SCORE_RETRIES times."""
+    for name, i in sorted(st["ideas"].items()):
+        if i["stage"] == "score_failed" and i.get("score_retries", 0) < SCORE_RETRIES:
+            i["score_retries"] = i.get("score_retries", 0) + 1
+            i["stage"] = "coded"
+            event(st, name, f"scoring crashed before; manager restarted: trying again ({i['score_retries']} of {SCORE_RETRIES})")
 
 
 def hand_coded(st):
@@ -658,6 +936,13 @@ def hand_coded(st):
 
 
 def tick(st):
+    """One pass: imports and card sync, agent jobs into free slots (threads), then the scoring steps here.
+    Returns True when it started or finished work (the next pass comes BUSY_PAUSE later)."""
+    with locked():
+        return _tick(st)
+
+
+def _tick(st):
     today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
     if st.get("day") != today:
         st["day"], st["agent_runs"] = today, 0
@@ -665,7 +950,7 @@ def tick(st):
     # daily ideas wait for the Quant, so at most AGENT_BACKLOG of those pile up
     did = False
     queued = [n for n, i in st["ideas"].items() if i["stage"] in ("coded", "accepted")]
-    waiting = [n for n, i in st["ideas"].items() if i["stage"] in ("new", "practice_pass")]
+    waiting = [n for n, i in st["ideas"].items() if i["stage"] in ("new", "practice_pass", "repair")]
     if not queued and len(waiting) < AGENT_BACKLOG and not st.get("imports_done") and not os.path.exists(PAUSE):
         import import_rustish
         try:
@@ -685,9 +970,9 @@ def tick(st):
     hand_coded(st)
     rescore_engine(st)
     requeue_engine(st)
-    while not _stop and not os.path.exists(PAUSE):
-        agent_ok = st["agent_runs"] < MAX_AGENT_RUNS and vllm_up()
-        act = next_action(st["ideas"], agent_ok, engine_ok=not filling())
+    did = dispatch(st) > 0 or did
+    while not _stop and not os.path.exists(PAUSE):   # scoring and exams: here, one at a time, agents go on meanwhile
+        act = next_action(st["ideas"], False, engine_ok=not filling(), busy=busy_names())
         if act is None:
             break
         did = True
@@ -702,57 +987,314 @@ def tick(st):
         save_state(st)
         refresh_running()
         report(st)
-        if act[0] in ("quant", "skeptic"):
-            break  # one agent run per pass: the next pass comes BUSY_PAUSE later
-    if not did and idle_scout_due(st, today) and not os.path.exists(PAUSE):
+        dispatch(st)     # a practice pass needs the Skeptic, a crash needs a repair
+    if study_due(st) and not os.path.exists(PAUSE):
         did = True
-        idle_scout(st, today)
+        run_study(st)
+    did = dispatch(st) > 0 or did
     save_state(st)
     report(st)
     return did
 
 
+def publish_running(st):
+    st["running"] = [dict(v, slot=k) for k, v in sorted(_slots.items())]
+    save_state(st)
+
+
+def start_job(st, action, name, fn, n=1, idea=True, agent=""):
+    """Run fn() in a thread on n free slots (the caller checked there are). On its end the slots free up, the state
+    is saved, free slots are filled again and the main loop wakes."""
+    ks = free_slots()[:max(1, n)]
+    since = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    for k in ks:
+        _slots[k] = {"action": action, "name": name, "agent": agent or action, "idea": idea, "since": since}
+    publish_running(st)
+    event(st, name, f"{action} started on slot{'s' if len(ks) > 1 else ''} {', '.join(map(str, ks))}"
+                    + (f" ({len(ks)} copies in parallel)" if len(ks) > 1 else ""))
+
+    def run():
+        with locked():
+            _tl.slot, _tl.slots = ks[0], ks
+            try:
+                fn()
+            except Exception as e:
+                log(f"{action} {name}: {type(e).__name__}: {e}")
+            finally:
+                for k in ks:
+                    _slots.pop(k, None)
+                publish_running(st)
+                try:
+                    report(st)
+                    if not _stop:
+                        dispatch(st)
+                except Exception as e:
+                    log(f"after {action} {name}: {type(e).__name__}: {e}")
+                _wake.set()
+    t = threading.Thread(target=run, name=f"{action}-{name}")
+    _threads[:] = [x for x in _threads if x.is_alive()] + [t]
+    t.start()
+
+
+def dispatch(st):
+    """Fill free agent slots within agents/manager.json (max_ideas different ideas, max_runs runs at once): pipeline
+    work first (Skeptic review, repair, a code team on a new card), then the Director, then ideas agents, then the
+    web Scout. Only starts threads. Returns how many jobs it started."""
+    if _stop or os.path.exists(PAUSE):
+        return 0
+    import desk_agents as DA
+    today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    max_ideas, _ = limits()
+    started, up = 0, None
+    while free_slots() and st["agent_runs"] < MAX_AGENT_RUNS:
+        up = vllm_up() if up is None else up
+        if not up:
+            break
+        room = len(ideas_in_work()) < max_ideas
+        act = next_agent_action(st["ideas"], busy_names())
+        if act and room:
+            n = min(team_size(), len(free_slots()), MAX_AGENT_RUNS - st["agent_runs"]) if act[0] == "quant" else 1
+            start_job(st, act[0], act[1], lambda a=act: step(st, *a), n=n)
+            started += 1
+            continue
+        if "director" not in busy_names() and director_due(st, today):
+            start_job(st, "director", "director", lambda: run_director(st, today), idea=False)
+            started += 1
+            continue
+        if act or not room:   # pipeline work waits for room: no new ideas meanwhile
+            break
+        agent = ideas_agent_due(st, today)
+        if agent:
+            a = DA.roster(ROOT)[agent]
+            copies = min(DA.parallel(a["meta"]), len(free_slots()), MAX_AGENT_RUNS - st["agent_runs"],
+                         int(a["meta"]["runs_per_day"]) - DA.runs_today(st, agent, today))
+            start_job(st, "ideas agent", agent, lambda g=agent: run_ideas_batch(st, g, today), n=copies, agent=agent)
+            started += 1
+            continue
+        if not _slots and idle_scout_due(st, today):
+            start_job(st, "scout", "weekly scout", lambda: run_weekly_scout(st, today))
+            started += 1
+            continue
+        break
+    return started
+
+
+def rebuild_page():
+    """The whole status page, in the background (it takes a few seconds): used when the blockers change."""
+    try:
+        subprocess.Popen([sys.executable, os.path.join(ROOT, "scripts", "status_page.py")], cwd=ROOT,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception:
+        pass
+
+
 def refresh_running():
     """Rewrite the status page's Running now section now (it is also refreshed every minute by the heartbeat)."""
     try:
-        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "status_page.py"), "--running"], cwd=ROOT,
-                       capture_output=True, timeout=50)
+        with released():
+            subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "status_page.py"), "--running"], cwd=ROOT,
+                           capture_output=True, timeout=50)
     except Exception:
         pass
+
+
+def ideas_agent_due(st, today):
+    """An ideas agent for a free slot: within the day's idle runs, not running now, under its runs_per_day."""
+    import desk_agents as DA
+    if st.get("idle_scout_day") == today and st.get("idle_scouts", 0) >= IDLE_SCOUTS_PER_DAY:
+        return None
+    running = {v["agent"] for v in _slots.values() if v["action"] == "ideas agent"}
+    return DA.pick_ideas_agent(st, DA.roster(ROOT), today, running)
 
 
 def idle_scout_due(st, today):
     """Nothing to score, import or hand to an agent: the Scout looks for new ideas (budget and once-a-day permitting)."""
     if st.get("imports_done") != today:
         return False
-    if any(i["stage"] in ("new", "coded", "accepted", "practice_pass") for i in st["ideas"].values()):
+    if any(i["stage"] in ("new", "coded", "accepted", "practice_pass", "repair") for i in st["ideas"].values()):
         return False
     if st.get("idle_scout_day") == today and st.get("idle_scouts", 0) >= IDLE_SCOUTS_PER_DAY:
         return False
     return st["agent_runs"] < MAX_AGENT_RUNS and vllm_up()
 
 
-def idle_scout(st, today):
-    """scripts/scout_weekly.sh (local model, Firecrawl web tools, at most 3 cards copied back) on an idle desk."""
+def verdicts(st):
+    """Ideas with a practice result (each one is a verdict the study can learn from)."""
+    return sum(1 for i in st["ideas"].values() if (i.get("practice") or {}).get("trades") is not None)
+
+
+def study_due(st):
+    n = verdicts(st)
+    return n > 0 and n - (st.get("study") or {}).get("verdicts", 0) >= STUDY_EVERY
+
+
+def run_study(st):
+    """scripts/rejection_study.py (plain code): why the ideas fail, from their practice trade lists."""
+    import rejection_study
+    try:
+        s = rejection_study.main([])
+        first = rejection_study.findings(s)[0]
+        st["study"] = {"verdicts": verdicts(st), "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+        event(st, "rejection study", f"{s.get('ideas', 0)} ideas, {s.get('trades', 0)} trades: {first} "
+                                     "(reports/rejection_study.md; the improvement Scout reads it)")
+    except Exception as e:
+        st["study"] = dict(st.get("study") or {}, verdicts=verdicts(st))   # don't retry every pass; next batch tries again
+        log(f"rejection study failed: {type(e).__name__}: {e}")
+
+
+def scout_mode(st, today=None):
+    """The idle run: an ideas agent from agents/ that is due today (the Analyst first), else the web Scout ('weekly')."""
+    import desk_agents as DA
+    today = today or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    return DA.pick_ideas_agent(st, DA.roster(ROOT), today) or "weekly"
+
+
+IDEAS_TASK = """Goal of the desk: {goal}
+You are one of its ideas agents. Every idea tested so far was REJECTED.{copy_note}
+1. Read reports/rejection_study.md (why ideas fail, measured by plain code on the practice period),
+   reports/agents.md (the scoreboard), playbook.md, lessons.md, and the cards in ideas/ (never repeat one).
+2. Work as your role instructions say. {data_note}
+3. If you measured anything, save ONE note first: {note} (what you measured, how: the commands, and the numbers
+   they printed). Then save at most 3 NEW idea cards, ideas/<rule_name>.md (rule_name: lowercase letters, digits, _).
+   In Caveats, name the study finding the card answers and define every indicator.
+   The file holds ONLY a '# Idea card' title line and these '- **Field:** value' lines:
+   - **Rule (ONE sentence):** a mechanical rule using only data from BEFORE the bar it trades
+   - **Rule name:** <rule_name>  (the same as the file name)
+   - **Shape:** trend or snap-back
+   - **Who is forced to trade:**
+   - **Data that tests it:** EXACTLY one of: {datasets}
+   - **Sources:** the URLs you read, and/or {note}
+   - **Caveats:**
+   - **Trial #:** not tested
+   - **Practice:** not tested
+   - **Exam (after 2026-11-01):** not tested
+   - **Skeptic verdict:** not tested
+4. Do not backtest a card's rule as a result, do not log trials, do not predict prices, do not edit other files."""
+
+
+def ideas_task(agent, meta, today, copy=1, copies=1, now=None):
+    import desk_agents as DA
+    now = now or dt.datetime.now(dt.timezone.utc)
+    data_note = ("Your sandbox has data/ and the practice trade lists (backtests/engine_trades/*_practice.csv), all cut "
+                 f"before {EXAM}." if meta["data"] == "yes" else
+                 "You have NO price data (data/FILES.txt lists names only): never compute or quote statistics.")
+    copy_note = (f"\nYou are copy {copy} of {copies} of this agent working on the same brief IN PARALLEL, each in its"
+                 f" own sandbox. Lead with finding number {copy} of the study's findings list (then any other), and give"
+                 f" your cards names that end in _c{copy}, so the copies don't trade the same events.") if copies > 1 else ""
+    datasets = "; ".join(f"{f} ({COLUMNS[f].split('(')[0].strip() if f != PANEL else 'S&P 500 daily panel'})"
+                         for f in DATASETS.values())
+    note = f"reports/analysis/{today}-{agent}-{now:%H%M}{copy}.md"
+    return IDEAS_TASK.format(goal=DA.GOAL, data_note=data_note, note=note, datasets=datasets, copy_note=copy_note)
+
+
+def run_ideas_agent(st, agent, today, copy=1, copies=1):
+    """One copy of an ideas agent from agents/, sandboxed; the allowlist ('ideas') takes back <= 3 cards + 1 note."""
+    import desk_agents as DA
+    a = DA.roster(ROOT)[agent]
+    task = ideas_task(agent, a["meta"], today, copy, copies)
+    ok, msg = run_agent(a["path"], task, agent, agent_env(a["meta"], firecrawl_up()), allow_role="ideas", agent=agent)
+    new = sorted(os.path.basename(p)[:-3] for p in _tl.applied if p.startswith("ideas/"))
+    st.setdefault("card_by", {}).update({n: agent for n in new})
+    DA.record_run(st, agent, "ideas", ok, cards=new, note=msg)
+    tag = f" copy {copy}/{copies}" if copies > 1 else ""
+    event(st, f"{agent}{tag} (ideas agent)", f"{msg}; new cards: {', '.join(new) or 'none'}")
+
+
+def run_ideas_batch(st, agent, today):
+    """All copies of one ideas agent at once, one per slot of this job."""
+    ks = _tl.slots
+    if st.get("idle_scout_day") != today:
+        st["idle_scout_day"], st["idle_scouts"] = today, 0
+    st["idle_scouts"] += len(ks)
+    st["agent_runs"] += len(ks)
+    run_parallel(ks, lambda idx, k: run_ideas_agent(st, agent, today, idx + 1, len(ks)))
+
+
+def run_weekly_scout(st, today):
+    """scripts/scout_weekly.sh (the web Scout) in this job's slot, when no ideas agent is due."""
     if st.get("idle_scout_day") != today:
         st["idle_scout_day"], st["idle_scouts"] = today, 0
     st["idle_scouts"] += 1
     st["agent_runs"] += 1
-    st["current"] = {"action": "scout", "name": "idle desk",
-                     "since": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
-    save_state(st)
     before = set(glob.glob(os.path.join(ROOT, "ideas", "*.md")))
     try:
-        with open(os.path.join(ROOT, "logs", "scout_idle.log"), "a") as f:
-            r = subprocess.run([os.path.join(ROOT, "scripts", "scout_weekly.sh")], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT,
-                               env=dict(os.environ, PATH=os.path.expanduser("~/.local/bin") + ":/usr/local/bin:/usr/bin:/bin"),
-                               timeout=AGENT_TIMEOUT)
+        with released(), open(os.path.join(ROOT, "logs", "scout_idle.log"), "a") as f:
+            r = subprocess.run([os.path.join(ROOT, "scripts", "scout_weekly.sh"), "weekly"], cwd=ROOT, stdout=f,
+                               stderr=subprocess.STDOUT, timeout=AGENT_TIMEOUT,
+                               env=dict(os.environ, HERMES_HOME=slot_home(getattr(_tl, "slot", 0)),
+                                        PATH=os.path.expanduser("~/.local/bin") + ":/usr/local/bin:/usr/bin:/bin"))
         new = sorted(os.path.basename(p)[:-3] for p in set(glob.glob(os.path.join(ROOT, "ideas", "*.md"))) - before)
-        log(f"idle scout: exit {r.returncode}, new cards: {', '.join(new) or 'none'} (logs/scout_idle.log)")
+        st.setdefault("card_by", {}).update({n: "scout" for n in new})
+        event(st, "weekly scout", f"exit {r.returncode}, new cards: {', '.join(new) or 'none'} (logs/scout_idle.log)")
     except subprocess.TimeoutExpired:
         log("idle scout: timed out")
-    finally:
-        st.pop("current", None)
+
+
+def write_scoreboard(st):
+    """reports/agents.md: the goal, each source of ideas and each code agent with its record (the Director reads it)."""
+    import desk_agents as DA
+    try:
+        with open(os.path.join(ROOT, "reports", "agents.md"), "w") as f:
+            f.write(DA.scoreboard_md(st, DA.roster(ROOT)))
+    except Exception as e:
+        log(f"scoreboard: {type(e).__name__}: {e}")
+
+
+def director_due(st, today):
+    """After each new rejection study, at most once a UTC day, while no CANDIDATE waits for you (goal reached)."""
+    study = (st.get("study") or {}).get("at", "")
+    if not study or study <= st.get("director_at", "") or st.get("director_day") == today:
+        return False
+    if any(i["stage"] == "CANDIDATE" for i in st["ideas"].values()):
+        return False
+    if not os.path.exists(os.path.join(ROOT, "agents", "director.md")):
+        return False
+    return st["agent_runs"] < MAX_AGENT_RUNS and vllm_up()
+
+
+DIRECTOR_TASK = """Goal of the desk: {goal}
+It has not been reached: no rule has passed practice, the Skeptic and the exam.
+Read reports/agents.md, reports/rejection_study.md, agents/manager.json and every agents/*.md, then make ONE change:
+either to ONE file agents/<name>.md (edit a prompt, create a new agent, or retire an ideas agent with runs_per_day: 0),
+or to agents/manager.json (the manager's settings, now {settings}: max_ideas 1..6 = different ideas worked on at the
+same time, max_runs 1..6 = agent runs at once; keep its "change" key: one line, why). Several agents (or copies of one,
+parallel: 1..3) run at the same time within those limits, on different ideas or on the same one.
+Locked, never edit or create: {locked}. At most {max_agents} agents. An agent file must keep this exact frontmatter
+(the desk checks it, a bad file is refused):
+---
+name: <name, = the file name: lowercase letters, digits, _>
+kind: ideas | code      (ideas: writes idea cards + a note; code: codes one card into a rule file)
+web: yes | no
+data: yes | no          (the desk's data and practice trade lists, cut before 2026-11-01)
+max_turns: 5..40
+runs_per_day: 0..6      (ideas agents only; 0 = retired)
+parallel: 1..3          (optional: copies at once; ideas: same brief, copy k leads with the k-th finding; code: race on one card)
+change: <one line: what you changed and the scoreboard or study number that made you decide>
+---
+<the prompt: at least a few lines>
+What an agent may hand back is fixed by its kind, not by its prompt. Write nothing but that one file."""
+
+
+def run_director(st, today):
+    """The Director (agents/director.md, locked): one change per run (an agent, or agents/manager.json), through
+    the 'director' allowlist."""
+    import desk_agents as DA
+    st["director_day"], st["director_at"] = today, dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    st["agent_runs"] += 1
+    write_scoreboard(st)
+    s_ = DA.settings(ROOT)
+    task = DIRECTOR_TASK.format(goal=DA.GOAL, locked=", ".join(sorted(DA.LOCKED)), max_agents=DA.MAX_AGENTS,
+                                settings=", ".join(f"{k} {v}" for k, v in s_.items()))
+    with open(os.path.join(ROOT, "agents", "director.md"), encoding="utf-8") as f:
+        meta, _ = DA.parse(f.read())
+    env = {"MAX_TURNS": meta.get("max_turns", "20"), "LOCAL_AGENT_TOOLS": "file", "LOCAL_AGENT_NO_DATA": "1"}
+    ok, msg = run_agent(os.path.join(ROOT, "agents", "director.md"), task, "director", env, allow_role="director",
+                        agent="director")
+    import board
+    board.safe_post(board.DESK, ["all"], "result", f"Director: {msg}", root=ROOT)
+    DA.record_run(st, "director", "director", ok, note=msg)
+    event(st, "director", f"{msg} (agents/CHANGELOG.md)")
+    write_scoreboard(st)
 
 
 def main(argv=None):
@@ -769,10 +1311,17 @@ def main(argv=None):
     def stop(*_):
         global _stop
         _stop = True
-        log("stop requested: finishing the current step")
+        _wake.set()
+        log("stop requested: finishing the current step" + (f" and {len(_slots)} agent run(s)" if _slots else ""))
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    log(f"desk manager started (pid {os.getpid()}), tick {TICK}s, max {MAX_AGENT_RUNS} agent runs/day")
+    mi, mr = limits()
+    log(f"desk manager started (pid {os.getpid()}), tick {TICK}s, max {MAX_AGENT_RUNS} agent runs/day, "
+        f"{mi} ideas and {mr} agent runs at once (agents/manager.json)")
+    st.pop("current", None)
+    st.pop("running", None)   # a crash or kill left these: nothing runs yet
+    retry_failed_scoring(st)
+    save_state(st)
 
     def beat():   # every minute while the process lives, also during a long step (an agent run can take an hour)
         import threading
@@ -807,14 +1356,18 @@ def main(argv=None):
         if a.once:
             break
         pause = BUSY_PAUSE if did else TICK
-        st["pace"] = {"busy": bool(did), "next": (dt.datetime.now(dt.timezone.utc)
-                                                  + dt.timedelta(seconds=pause)).isoformat(timespec="seconds")}
-        save_state(st)
+        with locked():
+            st["pace"] = {"busy": bool(did or _slots), "next": (dt.datetime.now(dt.timezone.utc)
+                                                                + dt.timedelta(seconds=pause)).isoformat(timespec="seconds")}
+            save_state(st)
         refresh_running()
-        for _ in range(pause):   # busy: straight on to the next step; idle: wait
-            if _stop:
-                break
-            time.sleep(1)
+        _wake.wait(pause)   # busy: straight on; idle: wait, unless an agent job finishes (its result needs scoring)
+        _wake.clear()
+    live = [t for t in _threads if t.is_alive()]
+    if live:
+        log(f"waiting for {len(live)} agent job(s) to finish")
+        for t in live:
+            t.join()
     log("desk manager stopped")
 
 

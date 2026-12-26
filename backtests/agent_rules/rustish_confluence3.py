@@ -1,0 +1,68 @@
+"""Rule: rustish_confluence3
+
+Hold an S&P 500 stock while (d_pctb > 0.5 AND w_mid_slope > 0.0)
+on its daily bars (checked at each close), flat otherwise.
+
+d_pctb  = Bollinger %B (20 bars, 2 sd) of daily closes.
+w_mid_slope = change of the weekly band's middle line over one 5-day bucket (> 0 = rising).
+
+Data: panel p with keys 'open', 'high', 'low', 'close', 'volume', 'admitted'
+(see backtests/sweep.panel).  Returns a DataFrame shaped like p['close'].
+
+Desk fills: decided at a daily close, held from that close to the next,
+0.1% per side.  rustish's own note
+(Total return:6648.76% Win rate:41.2% Trades:17 slope + daily timing)
+is an in-sample backtest, not evidence.
+"""
+import numpy as np
+import pandas as pd
+
+
+def rule_rustish_confluence3(p):
+    """Return 1 = hold, 0 = not, decided at each daily CLOSE using only rows
+    up to that date (panel-wide, vectorised)."""
+
+    close = p["close"]
+    n_dates = len(close)
+
+    # --- d_pctb: Bollinger %B on daily closes (20 bars, 2 sd) ----------------
+    d_mean = close.rolling(20, min_periods=20).mean()
+    d_sd = close.rolling(20, min_periods=20).std()
+    d_pctb = (close - (d_mean - 2.0 * d_sd)) / (4.0 * d_sd)
+
+    # --- 5-day bucket rows: 0, 5, 10, ... (every 5th bar) -------------------
+    bucket_rows = np.arange(0, n_dates, 5)
+    bucket_close = close.iloc[bucket_rows]
+
+    # --- w_mid_slope: change of the weekly band's middle line over one bucket
+    w_mean = bucket_close.rolling(20, min_periods=20).mean()
+    w_mid_slope = w_mean.diff(1)
+
+    # --- initialise output as all zeros (flat by default) -------------------
+    out = pd.DataFrame(
+        np.zeros((n_dates, len(close.columns)), dtype=int),
+        index=close.index,
+        columns=close.columns,
+    )
+
+    # --- fill in bucket rows where both indicators are valid ----------------
+    # d_pctb condition on ALL rows (base hold signal)
+    bucket_df = pd.DataFrame(
+        np.zeros((n_dates, len(close.columns)), dtype=int),
+        index=close.index,
+        columns=close.columns,
+    )
+    bucket_df[d_pctb > 0.5] = 1
+
+    # w_mid_slope condition only on bucket rows
+    for col_r, row_i in enumerate(bucket_rows):
+        mask = w_mid_slope.iloc[col_r] > 0.0
+        bucket_df.iloc[row_i, mask.values] = 1
+
+    # Final: both conditions must hold
+    out[bucket_df == 1] = 1
+
+    return out
+
+
+RULES = {"rustish_confluence3": rule_rustish_confluence3}

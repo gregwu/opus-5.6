@@ -1,0 +1,44 @@
+{
+  "name": "idea_daily_trend_hourly_volume_5m_reversal",
+  "description": "Enters on a 5-minute pullback where price is in a strong daily uptrend but hourly volume spikes to signal liquidity absorption before a 5-minute MACD crossover.",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "ema50_dist",
+        "op": "gt",
+        "tf": "1d",
+        "value": 0.02
+      },
+      {
+        "ind": "rvol",
+        "op": "gt",
+        "tf": "1h",
+        "value": 1.5
+      },
+      {
+        "ind": "macd_hist",
+        "op": "cross_above",
+        "tf": "5m",
+        "value": 0.0
+      }
+    ],
+    "entry_tf": "5m",
+    "max_hold_minutes": 240,
+    "sell": [
+      {
+        "ind": "macd_hist",
+        "op": "cross_below",
+        "tf": "5m",
+        "value": 0.0
+      }
+    ],
+    "stop_loss_pct": 0.03,
+    "take_profit_pct": 0.06
+  },
+  "origin": {
+    "kind": "idea",
+    "note": "https://www.reddit.com/r/Daytrading/comments/11l5b5f/my_simple_profitable_day_trading_strategy_that_i/"
+  },
+  "created_at": "2026-11-04T19:56:45.845160809Z"
+}

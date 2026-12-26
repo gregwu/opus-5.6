@@ -164,21 +164,22 @@ def engine_rows(ideas):
 AGENT_PROC = re.compile(r"^\S*bash \S*scripts/local_agent\.sh \w+")   # the script itself, not a command that names it
 
 
-STEP_LIMIT_MIN = {"quant": 60, "skeptic": 60, "scout": 60, "practice": 240, "exam": 240}   # the manager's own timeouts
+STEP_LIMIT_MIN = {"quant": 60, "skeptic": 60, "scout": 60, "repair": 60, "ideas agent": 60, "director": 60, "practice": 240, "exam": 240}   # the manager's own timeouts
 
 
-def manager_health(now, beat, unit_state, current):
+def manager_health(now, beat, unit_state, current, running=()):
     """(status, warning or None) for the desk manager. Pure (tested).
-    beat: last heartbeat (datetime) or None; unit_state: systemd ActiveState; current: the step in progress or None."""
+    beat: last heartbeat (datetime) or None; unit_state: systemd ActiveState; current: the step in progress or None;
+    running: the agent jobs in parallel slots (each checked against its time limit too)."""
     if unit_state == "deactivating":
         return "STOPPING", None   # a restart or stop was asked for: it finishes its current step first
     if beat is None or now - beat >= dt.timedelta(minutes=30):
         return "DOWN", f"Desk manager: no heartbeat since {fmt(beat)} (systemd: {unit_state or 'unknown'})"
-    if current:
-        mins = (now - dt.datetime.fromisoformat(current["since"])).total_seconds() / 60
-        limit = STEP_LIMIT_MIN.get(current["action"])
+    for job in ([current] if current else []) + list(running or []):
+        mins = (now - dt.datetime.fromisoformat(job["since"])).total_seconds() / 60
+        limit = STEP_LIMIT_MIN.get(job["action"])
         if limit and mins > limit + 10:
-            return "STUCK", (f"Desk manager: step {current['action']} · {current['name']} has run {mins:.0f} min, "
+            return "STUCK", (f"Desk manager: step {job['action']} · {job['name']} has run {mins:.0f} min, "
                              f"over its {limit}-minute limit")
     return "OK", None
 
@@ -242,7 +243,7 @@ def running_now(now, state, procs, fill_lock_pid_alive, fill_log, typical=None, 
     rows = []
     cur = state.get("current")
     pace = state.get("pace")
-    if not cur and pace:   # between passes: say whether the manager is busy or idle, and when it looks again
+    if not cur and not state.get("running") and pace:   # between passes: say whether the manager is busy or idle, and when it looks again
         nxt = dt.datetime.fromisoformat(pace["next"])
         left = (nxt - now).total_seconds()
         when = "any moment" if left <= 5 else f"in ~{hm(left / 60)}" if left >= 60 else f"in ~{int(left)} s"
@@ -253,11 +254,21 @@ def running_now(now, state, procs, fill_lock_pid_alive, fill_log, typical=None, 
         rows.append(["Desk manager step", f"{cur['action']} · {cur['name']}",
                      f"{since:%H:%M:%S} UTC ({hm((now - since).total_seconds() / 60)})",
                      eta(now, since, typical.get(cur["action"]))])   # quant / skeptic: the agent's typical run
+    jobs = {}
+    for j in state.get("running") or []:   # agent jobs in parallel slots (one row per job; copies share a row)
+        jobs.setdefault((j["action"], j["name"], j["since"]), []).append(j["slot"])
+    for (action, name, since_s), slots in jobs.items():
+        since = dt.datetime.fromisoformat(since_s)
+        who = {"quant": "code", "ideas agent": "ideas agent"}.get(action, action)
+        rows.append([f"Agent slot{'s' if len(slots) > 1 else ''} {', '.join(map(str, slots))}",
+                     f"{who} · {name}" + (f" · {len(slots)} copies in parallel" if len(slots) > 1 else ""),
+                     f"{since:%H:%M:%S} UTC ({hm((now - since).total_seconds() / 60)})",
+                     eta(now, since, typical.get(name if action == "ideas agent" else action))])
     for pid, secs, args in procs:
         started = now - dt.timedelta(seconds=secs)
         if AGENT_PROC.match(args):
             parts = args.split("local_agent.sh", 1)[1].split()
-            role = parts[0] if parts else "?"
+            role = os.path.basename(parts[0])[:-3] if parts and parts[0].endswith(".md") else (parts[0] if parts else "?")
             idea = re.search(r"ideas/([a-z0-9_]+)\.md|reviews/([a-z0-9_]+)\.md", args)
             rows.append([f"Local agent ({role})", (idea.group(1) or idea.group(2)) if idea else "", hm(secs / 60),
                          eta(now, started, typical.get(role))])
@@ -272,7 +283,7 @@ def running_now(now, state, procs, fill_lock_pid_alive, fill_log, typical=None, 
                          f"{name} · {uni.group(1) if uni else '?'}", hm(secs / 60),
                          "one spec of the fill below" if fill else "not measured"])
     ev = (state.get("events") or [])[-1:]
-    if ev and (cur or pace):   # the manager's latest finished step or event, e.g. a score and its verdict
+    if ev and (cur or pace or state.get("running")):   # the manager's latest finished step or event, e.g. a score and its verdict
         m = re.match(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)Z (.*)", ev[0])
         if m:
             t = dt.datetime.fromisoformat(m.group(1)).replace(tzinfo=dt.timezone.utc)
@@ -415,6 +426,29 @@ def fmt(t):
     return t.strftime("%a %Y-%m-%d %H:%M UTC") if t else "–"
 
 
+def board_section(root, n=15):
+    """Open questions to you first, then the last n board messages (scripts/board.py). Desk facts vs agent claims."""
+    import board
+    msgs = board.read_all(root)
+    q = board.open_questions(root, msgs=msgs)
+    def row(m):
+        who = ("<b>desk</b> (fact)" if m["from"] == board.DESK else
+               f"<b>{E(m['from'])}</b>" if m["from"] == board.HUMAN else f"{E(m['from'])} <span class=m>(agent claim)</span>")
+        body = " ".join(m["body"].split())
+        refs = " ".join(f"<code>{E(r)}</code>" for r in m.get("refs") or [])
+        return [f"#{m['id']}", E(m["at"].replace("T", " ")), who, E(", ".join(m["to"])),
+                E(m["topic"]) + (f" re #{m['re']}" if m.get("re") else ""),
+                E(body if len(body) <= 300 else body[:299] + "…") + (f"<br>{refs}" if refs else "")]
+    html_ = "<h2>Board</h2>"
+    if q:
+        html_ += (f"<div class=w><b>{len(q)} question(s) for you</b>: answer with "
+                  f"<code>python scripts/board.py reply &lt;id&gt; \"...\"</code></div>"
+                  + table(["#", "At (UTC)", "From", "To", "Topic", "Message"], [row(m) for m in q]))
+    html_ += (table(["#", "At (UTC)", "From", "To", "Topic", "Message"], [row(m) for m in msgs[::-1][:n]])
+              if msgs else "<p>No messages yet. Post with <code>python scripts/board.py post --to all \"...\"</code></p>")
+    return html_
+
+
 def build(now):
     from backtests.run import luck_bar  # imported late so the pure helpers test without scipy
     out, warnings = [], []
@@ -447,7 +481,7 @@ def build(now):
                                   capture_output=True, text=True, timeout=10).stdout.strip()
         except Exception:
             unit = ""
-        state, warn = manager_health(now, last, unit, st_m.get("current"))
+        state, warn = manager_health(now, last, unit, st_m.get("current"), st_m.get("running"))
         if warn:
             warnings.append(warn)
         paused = " · PAUSED" if os.path.exists(os.path.join(ROOT, "logs", "MANAGER_PAUSE")) else ""
@@ -459,7 +493,7 @@ def build(now):
         info = ", ".join(f"{k} {v}" for k, v in sorted(stages.items())) or "no ideas"
         for blk in st_m.get("blockers", []):
             warnings.append(f"Blocker ({blk['what']}): {blk['fix']}")
-        hrows.append(["Desk manager (agent of agents)", badge(state), fmt(last), "busy: every 30 s · idle: 10 min",
+        hrows.append(["Desk manager (agent of agents)", badge(state), fmt(last), "busy: every 5 s · idle: 10 min",
                       f"<code>{E(info + paused)}</code>"])
     out.append("<h2>Health</h2>" + table(["Part", "Status", "Last run", "Expected by", "Last outcome"], hrows))
 
@@ -578,6 +612,8 @@ def build(now):
         for l in lines:
             if l.startswith("rejected:") or "failed" in l:
                 warnings.append(f"Nightly Coach: {l}")
+
+    out.append(board_section(ROOT))
 
     # agent runs
     ar = rows("logs/agent_runs.csv")

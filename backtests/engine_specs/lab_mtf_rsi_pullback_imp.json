@@ -1,0 +1,39 @@
+{
+  "name": "mtf_rsi_pullback-imp",
+  "description": "1h RSI under 35 (liquidity), 5m RSI crosses back above 30 (entry), out when the 5m MACD histogram turns down. | improved from mtf_rsi_pullback: stop_loss_pct down",
+  "strategy": "mtf",
+  "settings": {
+    "buy": [
+      {
+        "ind": "rsi",
+        "op": "lt",
+        "tf": "1h",
+        "value": 35.0
+      },
+      {
+        "ind": "rsi",
+        "op": "cross_above",
+        "tf": "5m",
+        "value": 30.0
+      }
+    ],
+    "entry_tf": "5m",
+    "max_hold_minutes": null,
+    "sell": [
+      {
+        "ind": "macd_hist",
+        "op": "cross_below",
+        "tf": "5m",
+        "value": 0.0
+      }
+    ],
+    "stop_loss_pct": 0.027,
+    "take_profit_pct": 0.0
+  },
+  "origin": {
+    "kind": "improve",
+    "parent": "mtf_rsi_pullback",
+    "note": "stop_loss_pct down"
+  },
+  "created_at": "2026-10-28T06:03:02.638992755Z"
+}

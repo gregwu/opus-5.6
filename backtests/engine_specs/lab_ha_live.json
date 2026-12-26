@@ -1,0 +1,11 @@
+{
+  "name": "ha_live",
+  "description": "HA reversal with the live trader's settings (the paper bot's strategy).",
+  "strategy": "ha_reversal",
+  "settings": null,
+  "origin": {
+    "kind": "manual",
+    "note": "live trader config"
+  },
+  "created_at": "2026-10-28T05:57:51.529920Z"
+}
