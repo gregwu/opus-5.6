@@ -2664,6 +2664,27 @@ class TestResourceWatch(unittest.TestCase):
         reason, kill, st = RW.decide(dict(self.s(50), t=200), st)          # old samples drop out of the trend
         self.assertEqual(len(st["recent"]), 1)
 
+    def test_heat_hold_does_not_flap(self):
+        RW = self.RW
+        st = {"held": None, "healthy": 0}
+        reason, _, st = RW.decide(dict(self.s(50, zone=95.2), t=0), st)
+        self.assertIn("C (hold", reason)
+        for t in range(2, 120, 2):                                          # 94 C: under the hold, over the clear
+            reason, _, st = RW.decide(dict(self.s(50, zone=94), t=t), st)
+        self.assertIsNotNone(reason)                                         # still held after two minutes
+        for t in range(120, 140, 2):                                        # cool, but only 20 s of it
+            reason, _, st = RW.decide(dict(self.s(50, zone=80), t=t), st)
+        self.assertIsNotNone(reason)                                         # more than 6 samples, under a minute
+        for t in range(140, 190, 2):
+            reason, _, st = RW.decide(dict(self.s(50, zone=80), t=t), st)
+        self.assertIsNone(reason)                                            # a minute under TEMP_CLEAR: cleared
+        reason, _, st = RW.decide(dict(self.s(50, zone=95), t=200), st)
+        reason, _, st = RW.decide(dict(self.s(50, zone=80), t=202), st)
+        reason, _, st = RW.decide(dict(self.s(50, zone=93), t=204), st)     # a warm sample restarts the minute
+        for t in range(206, 250, 2):
+            reason, _, st = RW.decide(dict(self.s(50, zone=80), t=t), st)
+        self.assertIsNotNone(reason)
+
     def test_units_and_oom_counter(self):
         RW = self.RW
         self.assertEqual((RW.gb("1.5GiB"), RW.gb("300MiB"), RW.gb("0B"), RW.gb("")), (1.5, 0.3, 0.0, 0.0))

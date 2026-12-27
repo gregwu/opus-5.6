@@ -16,7 +16,8 @@ The brake (the desk only; vLLM, rustish and everything else are never touched):
   - under KILL_GB, or under FAST_GB and falling fast enough to cross KILL_GB within KILL_AHEAD seconds, it also stops the desk's work:
     SIGTERM to scripts/local_agent.sh (the manager does not count a stopped run as a try) and docker kill for the
     desk's containers (image DESK_IMAGE: agent sandboxes, engine and scoring runs), the biggest first;
-  - the hold clears by itself after CLEAR_SAMPLES healthy samples with more than CLEAR_GB free.
+  - the hold clears by itself after CLEAR_SAMPLES healthy samples over at least CLEAR_SECONDS: more than CLEAR_GB
+    free and every temperature under TEMP_CLEAR (hysteresis, so a sensor hovering at TEMP_HOLD does not flap).
 After a reboot it posts what the last samples before the gap showed.
 
   run:     .venv/bin/python scripts/resource_watch.py          (a systemd user service: scripts/resource-watch.service)
@@ -38,9 +39,11 @@ HOLD_GB = 12           # free (MemAvailable) below this: hold the desk
 CLEAR_GB = 20          # ... and above this for CLEAR_SAMPLES samples in a row: release it
 KILL_GB = 6            # below this: also stop the desk's running agents
 PSI_HOLD = 10.0        # memory 'full' stall, % of the last 10 s
-TEMP_HOLD = 95         # degrees C, GPU or any thermal zone (a first guess: the log shows what is normal here)
+TEMP_HOLD = 95         # degrees C, GPU or any thermal zone (their critical trip point is 104 C)
+TEMP_CLEAR = 88        # ... and a hold clears only below this (hysteresis: busy, the hottest zone runs 85-95 C)
 DISK_HOLD_GB = 50      # free on / (repo, /tmp sandboxes, Docker) below this: hold the desk
-CLEAR_SAMPLES = 6
+CLEAR_SAMPLES = 6      # healthy samples in a row before a hold clears, and at least CLEAR_SECONDS of them
+CLEAR_SECONDS = 60     # (while held it samples every FAST_SAMPLE s: 6 samples alone would be 12 s)
 KEEP_DAYS = 14
 DOCKER_EVERY = 6       # containers are listed every 6th sample (docker ps is slow)
 AGENT = "scripts/local_agent.sh"
@@ -214,13 +217,16 @@ def decide(s, state):
         reasons.append(f"{max(temps):.0f} C (hold at {TEMP_HOLD})")
     if s.get("disk_free_gb") is not None and s["disk_free_gb"] < DISK_HOLD_GB:
         reasons.append(f"only {s['disk_free_gb']:.0f} GB disk free (hold under {DISK_HOLD_GB})")
-    held, healthy = state.get("held"), state.get("healthy", 0)
+    held, healthy, since = state.get("held"), state.get("healthy", 0), state.get("healthy_since")
     if reasons:
         return "; ".join(reasons), kill, {"held": "; ".join(reasons), "healthy": 0, "recent": recent}
     if held:
-        healthy = healthy + 1 if s["avail_gb"] > CLEAR_GB else 0
-        if healthy < CLEAR_SAMPLES:
-            return held, False, {"held": held, "healthy": healthy, "recent": recent}
+        ok = s["avail_gb"] > CLEAR_GB and (not temps or max(temps) < TEMP_CLEAR)
+        healthy = healthy + 1 if ok else 0
+        since = (since if since is not None else t) if ok else None
+        lasted = t is None or since is None or t - since >= CLEAR_SECONDS
+        if healthy < CLEAR_SAMPLES or not lasted:
+            return held, False, {"held": held, "healthy": healthy, "healthy_since": since, "recent": recent}
     return None, False, {"held": None, "healthy": 0, "recent": recent}
 
 
@@ -307,7 +313,7 @@ def main():
             with open(HOLD, "w") as f:
                 f.write(f"{reason}\n")
             post(f"RESOURCE HOLD: {reason}. The desk starts no agent and no scoring until it clears by itself "
-                 f"({CLEAR_SAMPLES} samples with more than {CLEAR_GB} GB free). Now: {summary(s)}")
+                 f"({CLEAR_SECONDS} s with more than {CLEAR_GB} GB free and every sensor under {TEMP_CLEAR} C). Now: {summary(s)}")
         elif not reason and state.get("held"):
             try:
                 os.remove(HOLD)
