@@ -1,4 +1,4 @@
-"""scripts/model_replay.py: replay recorded desk runs on whatever model vLLM serves now, and grade them. Plain code.
+r"""scripts/model_replay.py: replay recorded desk runs on whatever model vLLM serves now, and grade them. Plain code.
 
 To compare two local models (e.g. Qwen3.6 vs Qwen4, opus/qwen4.md) on THIS desk's work, not on public benchmarks:
 pause the desk, serve model A, run the replay, serve model B, run it again, compare.
