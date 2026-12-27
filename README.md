@@ -255,6 +255,8 @@ After every ensemble turn and every code try that wrote no rule file, the desk c
    - a turn that saved no note, quoting the last numbers its commands printed;
    - the same refusal turn after turn, which becomes a question to you on the 3rd turn;
    - rates like `~12%` with no count;
+   - figures in the note that no command printed this turn: made up (in no earlier note or memory), or copied from an older note and shown as new;
+   - a "holds in both halves" claim where one half's rate is not above that half's base;
    - more than one step marked done when the brief says one step per turn;
    - a misspelled card name in a code try's transcript, or a reply past the output cap.
 2. **Then the Monitor** ([.claude/agents/monitor.md](.claude/agents/monitor.md)) reads the work. It looks for numbers nobody printed, tests run only on known winners, returns no buyer gets, peeking, and many cuts. It posts:

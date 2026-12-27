@@ -1447,10 +1447,17 @@ def check_ensemble_turn(st, name, turn, old_memory, msg):
         printed = transcripts.printed_numbers(*_tl.run)
     except Exception as e:
         printed = [f"(not read: {type(e).__name__})"]
+    try:
+        outputs = transcripts.command_outputs(*_tl.run)
+    except Exception:
+        outputs = None   # not read: the figure check is skipped
+    older = {f: read_text(os.path.join(base, "notes", f)) for f in sorted(os.listdir(os.path.join(base, "notes")))
+             if f.endswith(".md") and f"ensembles/{name}/notes/{f}" not in notes} \
+        if os.path.isdir(os.path.join(base, "notes")) else {}
     s = EN.load_state(name, ROOT)
     body, question, s["checks"] = TC.ensemble_findings(
         name, turn, _tl.applied, _tl.rejected, note_text, old_memory, read_text(os.path.join(base, "memory.md")),
-        read_text(os.path.join(base, "brief.md")), printed, s.get("checks"), board.HUMAN)
+        read_text(os.path.join(base, "brief.md")), printed, s.get("checks"), board.HUMAN, outputs, older)
     EN.save_state(name, s, ROOT)
     if body:
         board.safe_post(board.DESK, [name], "note", body, notes[:5], root=ROOT)

@@ -56,6 +56,54 @@ def false_both_halves(text, margin=0.2):
     return out
 
 
+PCT = re.compile(r"(?<![\w.])(-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?)\s?%")
+COUNT = re.compile(r"(?i)\bn\s*=\s*(\d{1,3}(?:,\d{3})+|\d{2,})\b|(?<![\w.])(\d{1,3}(?:,\d{3})+|\d{2,})\s*/\s*(\d{1,3}(?:,\d{3})+|\d{2,})\b")
+UNPRINTED_MIN, COPIED_MIN, COPIED_SHARE = 5, 10, 0.25   # figures a note may hold that this turn did not print
+CELL = re.compile(r"\|\s*~?(\d{1,3}(?:,\d{3})+|\d{2,})\s*(?=\|)")   # a bare count in a table cell
+NUM = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?")
+
+
+def _nums(text):
+    return {float(x.replace(",", "")) for x in NUM.findall(text or "")}
+
+
+def note_figures(note):
+    """[(token, value, decimals)] of the measured figures in a note: rates (x%), counts (n=, a/b, a bare count in a
+    table row that has a rate). Pure."""
+    out = []
+    for m in PCT.finditer(note or ""):
+        tok = m.group(1).replace(",", "")
+        out.append((m.group(0), float(tok), len(tok.split(".")[1]) if "." in tok else 0))
+    counts = [g for m in COUNT.finditer(note or "") for g in m.groups() if g]
+    counts += [m.group(1) for l in (note or "").splitlines() if l.lstrip().startswith("|") and "%" in l
+               for m in CELL.finditer(l)]
+    return out + [(t, float(t.replace(",", "")), None) for t in counts]
+
+
+def _found(v, d, nums):
+    if d is None:   # a count: exactly
+        return v in nums
+    tol = 0.5 * 10 ** -d + 1e-9   # a rate: printed with more decimals, or as a fraction
+    return any(abs(x - v) <= tol or abs(x * 100 - v) <= tol for x in nums)
+
+
+def figure_sources(note, printed, known="", older=None):
+    """Where the note's figures come from: (n figures, [printed by no command and not in `known` (memory, brief) nor
+    an older note], {older note: [figures found only there]}). Pure."""
+    seen, have = _nums(printed), _nums(known)
+    olds = {k: _nums(v) for k, v in (older or {}).items()}
+    nowhere, copied, figs = [], {}, note_figures(note)
+    for tok, v, d in figs:
+        if _found(v, d, seen) or v in have:
+            continue
+        src = next((k for k, nums in sorted(olds.items(), reverse=True) if v in nums), None)
+        if src:
+            copied.setdefault(src, []).append(tok)
+        else:
+            nowhere.append(tok)
+    return len(figs), list(dict.fromkeys(nowhere)), {k: list(dict.fromkeys(v)) for k, v in copied.items()}
+
+
 def name_typos(text, name, top=3):
     """[(spelling, count)] of names in `text` that are near-misses of `name` (premaster_ for premarket_), variant
     keys included (their part before '__')."""
@@ -91,9 +139,10 @@ def refusal_kinds(rejected):
 
 
 def ensemble_findings(name, turn, applied, rejected, note_text, old_memory, new_memory, brief, printed, history,
-                      human="greg"):
+                      human="greg", outputs=None, older=None):
     """(desk post body or None, question for the human or None, updated history) for one ensemble turn. Pure.
-    history: the ensemble's state.json 'checks' ({"streak": {kind: turns in a row}})."""
+    history: the ensemble's state.json 'checks' ({"streak": {kind: turns in a row}}). outputs: everything the turn's
+    commands printed (None: not read, the figure check is skipped); older: {older note name: text}."""
     hist = {"streak": dict((history or {}).get("streak", {}))}
     lines, question = [], None
     if not any("/notes/" in p for p in applied or []):
@@ -112,6 +161,21 @@ def ensemble_findings(name, turn, applied, rejected, note_text, old_memory, new_
             question = (f"Ensemble {name} has had the same refusal ({kind}) {n} turns in a row: {text[:300]} "
                         f"Its lessons are not being kept. Change its brief or prompt, or pause it: "
                         f"python scripts/ensembles.py pause {name}. Reply here when decided.")
+    if outputs is not None and note_text:
+        n, nowhere, copied = figure_sources(note_text, "\n".join(outputs), (old_memory or "") + "\n" + (brief or ""),
+                                            older)
+        if len(nowhere) >= UNPRINTED_MIN:
+            lines.append(f"Figures no command printed: {len(nowhere)} of the note's {n} figures were printed by no"
+                         f" command this turn and are in no earlier note or memory, e.g. {', '.join(nowhere[:8])}."
+                         " Cite only what a command printed, or write 'not measured'.")
+        k = sum(len(v) for v in copied.values())
+        if k >= COPIED_MIN and k >= COPIED_SHARE * n:
+            src = ", ".join(f"{f}: {len(v)}" for f, v in sorted(copied.items(), key=lambda x: -len(x[1]))[:3])
+            lines.append(f"Copied, not measured this turn: {k} of the note's {n} figures appear only in older notes"
+                         f" ({src}) and no command printed them this turn, e.g."
+                         f" {', '.join(next(iter(sorted(copied.items(), key=lambda x: -len(x[1]))))[1][:6])}."
+                         " Do not present them as this turn's step: rerun the script and cite what it prints, or"
+                         " label them 'earlier result, note <name>, not rechecked'.")
     approx = approx_rates(note_text)
     if approx:
         lines.append("Not measured: rates with no count, e.g. " + " | ".join(a[:120] for a in approx[:3])

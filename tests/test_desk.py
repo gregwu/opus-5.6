@@ -2399,6 +2399,46 @@ class TestTurnChecks(unittest.TestCase):
         self.assertTrue(TR.is_measurement("trades=150 t=-2.57"))
         self.assertFalse(TR.is_measurement("Saved to step4_htf.csv"))
 
+    def test_figures_no_command_printed(self):
+        TC = self.TC
+        note = ("| %B | Rate | N |\n|---|---|---|\n| <0 | 3.2% | 694 |\n| 0-0.2 | 2.8% | 1,436 |\n"
+                "PM vol: 5.5% (n=696). Base 353/11,651. Mean 0.526 over 14 tickers.\n")
+        printed = "rate 0.0548 n=696\n"                                      # 5.5% printed as a fraction
+        n, nowhere, copied = TC.figure_sources(note, printed, "Base 353/11,651", {"old.md": "3.2% 694 2.8% 1436"})
+        self.assertEqual(n, 8)                                              # 4 table figures, 5.5%, 696, 353, 11,651
+        self.assertEqual(nowhere, [])
+        self.assertEqual(copied, {"old.md": ["3.2%", "2.8%", "694", "1,436"]})   # 0.526 is no rate or count
+        n, nowhere, copied = TC.figure_sources(note, printed, "", {})
+        self.assertEqual(nowhere, ["3.2%", "2.8%", "353", "11,651", "694", "1,436"])
+        rows = "".join(f"| b{k} | {k + 10}.1% | {k + 100} |\n" for k in range(6))
+        body, _, _ = TC.ensemble_findings("e", 30, ["ensembles/e/notes/n.md"], [], rows, "", "", "", [], None,
+                                          "greg", [], {"old.md": rows})
+        self.assertIn("Copied, not measured this turn: 12 of the note's 12 figures", body)
+        self.assertIn("old.md: 12", body)
+        body, _, _ = TC.ensemble_findings("e", 30, ["ensembles/e/notes/n.md"], [], rows, "", "", "", [], None,
+                                          "greg", [], {})
+        self.assertIn("Figures no command printed: 12 of the note's 12", body)
+        body, _, _ = TC.ensemble_findings("e", 30, ["ensembles/e/notes/n.md"], [], rows, "", "", "", [], None,
+                                          "greg", ["".join(f"{k + 10}.1% {k + 100}\n" for k in range(6))], {})
+        self.assertIsNone(body)                                             # all printed this turn: nothing to say
+        body, _, _ = TC.ensemble_findings("e", 30, ["ensembles/e/notes/n.md"], [], rows, "", "", "", [], None)
+        self.assertIsNone(body)                                             # outputs not read: check skipped
+
+    def test_command_outputs_leave_out_files_read(self):
+        import transcripts as TR, sqlite3
+        with tempfile.TemporaryDirectory() as d:
+            con = sqlite3.connect(os.path.join(d, "state.db"))
+            con.execute("create table sessions (id text, started_at real)")
+            con.execute("create table messages (id integer primary key, session_id text, role text, content text,"
+                        " tool_name text)")
+            con.execute("insert into sessions values ('s1', 100)")
+            for name, out in (("read_file", '{"content": "3.2% n=694"}'), ("terminal", '{"output": "rate 5.5% n=696"}'),
+                              ("terminal", "plain text 7%")):
+                con.execute("insert into messages (session_id, role, content, tool_name) values ('s1','tool',?,?)",
+                            (out, name))
+            con.commit(); con.close()
+            self.assertEqual(TR.command_outputs(d, 100), ["rate 5.5% n=696", "plain text 7%"])
+
     def test_code_findings_and_monitor_task(self):
         TC = self.TC
         log = "premaster_div_macd_cross\n" * 3 + "Response remained truncated after 4 continuation attempts\n"

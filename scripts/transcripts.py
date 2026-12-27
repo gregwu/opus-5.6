@@ -93,3 +93,30 @@ def printed_numbers(home, since, n=3, chars=700):
             if len(out) >= n:
                 break
     return out[::-1]
+
+
+FILE_TOOLS = ("read_file", "write_file", "patch", "search_files")
+
+
+def command_outputs(home, since):
+    """Everything the run's commands printed (terminal and code tools; not files it read or wrote), oldest first."""
+    sid = session_after(home, since)
+    if not sid:
+        return []
+    con = sqlite3.connect(f"file:{os.path.join(home, 'state.db')}?mode=ro", uri=True, timeout=10)
+    try:
+        rows = con.execute("select tool_name, content from messages where session_id = ? and role = 'tool' "
+                           "order by id", (sid,)).fetchall()
+    finally:
+        con.close()
+    out = []
+    for name, content in rows:
+        if name in FILE_TOOLS or not content:
+            continue
+        try:
+            text = json.loads(content).get("output")
+        except (ValueError, TypeError, AttributeError):
+            text = content
+        if isinstance(text, str) and text.strip():
+            out.append(text)
+    return out
