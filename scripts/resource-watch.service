@@ -1,0 +1,19 @@
+# systemd USER service for scripts/resource_watch.py: the machine's black box and the desk's resource brake.
+#   install:  cp scripts/resource-watch.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+#             systemctl --user enable --now resource-watch
+#   read:     tail -n 30 logs/resources/$(date -u +%F).jsonl · cat logs/RESOURCE_HOLD (present only while held)
+[Unit]
+Description=Resource watch: samples memory, pressure, GPU and temperatures every 10 s (fsynced); holds the desk when the machine is tight
+
+[Service]
+Type=simple
+WorkingDirectory=/home/greg/git/opus-5.6
+Environment=PATH=/home/greg/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/greg/git/opus-5.6/.venv/bin/python scripts/resource_watch.py
+Restart=always
+RestartSec=10
+StandardOutput=append:/home/greg/git/opus-5.6/logs/resource_watch.log
+StandardError=append:/home/greg/git/opus-5.6/logs/resource_watch.log
+
+[Install]
+WantedBy=default.target

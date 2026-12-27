@@ -2466,5 +2466,58 @@ class TestTurnChecks(unittest.TestCase):
         self.assertNotIn("Write", tools)
 
 
+class TestResourceWatch(unittest.TestCase):
+    """scripts/resource_watch.py: the black box samples and the desk's resource hold."""
+
+    def setUp(self):
+        import resource_watch
+        self.RW = resource_watch
+
+    def s(self, avail, full=0.0, temp=60, zone=70):
+        return {"avail_gb": avail, "psi_mem": {"full": full}, "gpu": {"temp": temp}, "thermal_max": zone}
+
+    def test_parsers(self):
+        m = self.RW.meminfo("MemTotal:       127600000 kB\nMemAvailable:    62914560 kB\n")
+        self.assertAlmostEqual(m["MemAvailable"], 60.0)
+        self.assertEqual(self.RW.psi("some avg10=1.50 avg60=0 avg300=0 total=9\nfull avg10=0.25 avg60=0"),
+                         {"some": 1.5, "full": 0.25})
+
+    def test_hold_kill_and_release(self):
+        RW, st = self.RW, {"held": None, "healthy": 0}
+        reason, kill, st = RW.decide(self.s(50), st)
+        self.assertIsNone(reason)
+        reason, kill, st = RW.decide(self.s(RW.HOLD_GB - 1), st)
+        self.assertIn("GB memory free", reason)
+        self.assertFalse(kill)
+        reason, kill, st = RW.decide(self.s(RW.KILL_GB - 1), st)
+        self.assertTrue(kill)                                                # only the desk's agents
+        for _ in range(RW.CLEAR_SAMPLES - 1):
+            reason, kill, st = RW.decide(self.s(RW.CLEAR_GB + 1), st)
+            self.assertIsNotNone(reason)                                     # still held
+        reason, kill, st = RW.decide(self.s(RW.HOLD_GB + 1), st)
+        self.assertIsNotNone(reason)                                         # above the hold, below the release
+        self.assertEqual(st["healthy"], 0)
+        for _ in range(RW.CLEAR_SAMPLES):
+            reason, kill, st = RW.decide(self.s(RW.CLEAR_GB + 1), st)
+        self.assertIsNone(reason)
+        self.assertIn("C (hold", RW.decide(self.s(50, zone=RW.TEMP_HOLD), st)[0])
+        self.assertIn("stalls", RW.decide(self.s(50, full=RW.PSI_HOLD + 1), st)[0])
+
+    def test_manager_holds_on_the_file(self):
+        import desk_manager as M
+        out = M.blockers({}, hold="only 9.0 GB memory free")
+        self.assertEqual(out[0][0], "resources")
+        saved = (M.RESOURCE_HOLD, M.vllm_up)
+        with tempfile.TemporaryDirectory() as d:
+            M.RESOURCE_HOLD = os.path.join(d, "RESOURCE_HOLD")
+            M.vllm_up = lambda: self.fail("no agent may start while held")
+            try:
+                with open(M.RESOURCE_HOLD, "w") as f:
+                    f.write("x")
+                self.assertEqual(M.dispatch({"ideas": {}, "agent_runs": 0, "agent_log": []}), 0)
+            finally:
+                M.RESOURCE_HOLD, M.vllm_up = saved
+
+
 if __name__ == "__main__":
     unittest.main()

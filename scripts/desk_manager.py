@@ -90,6 +90,7 @@ STATE = os.path.join(ROOT, "reports", "manager_state.json")
 REPORT = os.path.join(ROOT, "reports", "manager.md")
 HEARTBEAT = os.path.join(ROOT, "logs", "manager_heartbeat")
 PAUSE = os.path.join(ROOT, "logs", "MANAGER_PAUSE")
+RESOURCE_HOLD = os.path.join(ROOT, "logs", "RESOURCE_HOLD")   # written and removed by scripts/resource_watch.py
 NAME = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 
 # card text -> data file (the agents get the same file cut before the exam)
@@ -328,7 +329,7 @@ FIX = {
 
 
 def blockers(ideas, paused=False, model_up=True, firecrawl_up=True, image_ok=True, free_gb=99.0, budget_left=True,
-             questions=()):
+             questions=(), hold=None):
     """[(name, what to do)] for everything only a person can unblock. Pure: the probes are passed in.
     questions: open board questions to you (scripts/board.py open_questions)."""
     out = []
@@ -337,6 +338,9 @@ def blockers(ideas, paused=False, model_up=True, firecrawl_up=True, image_ok=Tru
                     f"{' '.join(q['body'].split())[:300]} · answer: python scripts/board.py reply {q['id']} \"...\""))
     if paused:
         out.append(("manager", "paused by logs/MANAGER_PAUSE: remove the file to resume"))
+    if hold:
+        out.append(("resources", f"desk held by scripts/resource_watch.py: {hold[:200]}. It clears by itself when the"
+                                 " machine recovers (logs/resources/ has the samples)"))
     waiting = [n for n, i in ideas.items() if i["stage"] in ("new", "practice_pass", "repair")]
     if waiting and not model_up:
         out.append(("vLLM", f"the local model is not answering at {VLLM}, {len(waiting)} idea(s) wait for an agent: "
@@ -374,7 +378,12 @@ def probes():
         except Exception:
             return False
     image = subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode == 0
-    return {"paused": os.path.exists(PAUSE), "model_up": up(VLLM + "/models"), "firecrawl_up": up("http://127.0.0.1:3002/"),
+    try:
+        with open(RESOURCE_HOLD) as f:
+            hold = f.read().strip() or "held"
+    except OSError:
+        hold = None
+    return {"hold": hold, "paused": os.path.exists(PAUSE), "model_up": up(VLLM + "/models"), "firecrawl_up": up("http://127.0.0.1:3002/"),
             "image_ok": image, "free_gb": shutil.disk_usage(ROOT).free / 1e9}
 
 
@@ -1195,7 +1204,7 @@ def _tick(st):
     requeue_engine(st)
     run_services(st)
     did = dispatch(st) > 0 or did
-    while not _stop and not os.path.exists(PAUSE):   # scoring and exams: here, one at a time, agents go on meanwhile
+    while not _stop and not os.path.exists(PAUSE) and not os.path.exists(RESOURCE_HOLD):   # scoring and exams: here, one at a time, agents go on meanwhile
         act = next_action(st["ideas"], False, engine_ok=not filling(), busy=busy_names())
         if act is None:
             break
@@ -1264,7 +1273,7 @@ def dispatch(st):
     """Fill free agent slots within agents/manager.json (max_ideas different ideas, max_runs runs at once): pipeline
     work first (Skeptic review, repair, a code team on a new card), then the Director, then ideas agents, then the
     web Scout. Only starts threads. Returns how many jobs it started."""
-    if _stop or os.path.exists(PAUSE):
+    if _stop or os.path.exists(PAUSE) or os.path.exists(RESOURCE_HOLD):
         return 0
     import desk_agents as DA
     today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")

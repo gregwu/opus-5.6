@@ -239,6 +239,14 @@ A brief can make the lead do one step per turn, as `premarket_movers` does. Limi
 - `total_runs`: 1–100;
 - `stop_after_rejects`: 1–10.
 
+### Resource watch: the black box
+
+[scripts/resource_watch.py](scripts/resource_watch.py) runs as its own service ([scripts/resource-watch.service](scripts/resource-watch.service)). Every 10 s it writes one line to `logs/resources/<date>.jsonl` and forces it to disk, so the record survives a freeze. Each line holds free memory, swap, pressure stalls, load, GPU temperature, power and use, the hottest thermal zone, the biggest processes and the running containers.
+
+- **Hold:** under 12 GB free, during memory stalls, or at 95 °C, it writes `logs/RESOURCE_HOLD`. The desk then starts no agent and no scoring, and you get a board note. The hold clears by itself after a minute with more than 20 GB free.
+- **Stop:** under 6 GB free it also stops the desk's running agents. It never touches vLLM or rustish.
+- **After a reboot:** it posts what the last samples before the gap showed.
+
 ### Turn checks and the Monitor
 
 After every ensemble turn and every code try that wrote no rule file, the desk checks the work in two passes.
