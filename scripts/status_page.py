@@ -407,6 +407,159 @@ def splice_running(page, section):
     return page[:i] + section + page[j + len(RUN_END):]
 
 
+MACH_START, MACH_END = "<!--machine-->", "<!--/machine-->"
+MACH_STALE = 120   # seconds: the resource watch samples every 10 s (2 s when memory is low); older means it stopped
+
+
+def sample_temp(s):
+    """The hottest of the GPU and the thermal zones in one resource sample, or None."""
+    t = [v for v in ((s.get("gpu") or {}).get("temp"), s.get("thermal_max")) if isinstance(v, (int, float))]
+    return max(t) if t else None
+
+
+TEMP_CRIT = 104   # degrees C: the thermal zones' critical trip point, the right end of the temperature meter
+
+
+def meter(frac, level="ok", ticks=(), peak=None, title=""):
+    """A thin progress bar: fill to frac (0..1), status level ok/warn/bad, ticks [(frac, label, colour)] for limits,
+    peak = today's worst as a faint marker. Plain HTML so the page needs no script."""
+    pc = lambda f: f"{max(0.0, min(1.0, f)) * 100:.1f}%"
+    fill = {"ok": "#58a6ff", "warn": "#d29922", "bad": "#f85149"}[level]
+    marks = "".join(f'<i class=mk style="left:{pc(f)};background:{c}" title="{E(t)}"></i>' for f, t, c in ticks)
+    if peak is not None:
+        marks += f'<i class=pk style="left:{pc(peak)}" title="today\'s worst"></i>'
+    return (f'<div class=mt title="{E(title)}"><div class=mf style="width:{pc(frac)};background:{fill}"></div>'
+            f"{marks}</div>")
+
+
+def machine_summary(samples, hold, now, events=(), swap_total_gb=None, disk_total_gb=None):
+    """The resource watch's report from its samples for one UTC day (oldest first), the hold file's text (None: no
+    hold) and its board events [(at, body)], newest last. -> (state, headline, rows, events); each row is
+    [measure, now, today, limit, meter_html or ""]. Pure: tests feed it (the totals come from the caller)."""
+    import resource_watch as RW
+    if not samples:
+        return "STOPPED", "no resource samples: is the resource-watch service running?", [], list(events)
+    last, first = samples[-1], samples[0]
+    at = dt.datetime.fromisoformat(last["at"])
+    age = (now - at).total_seconds()
+    # oom_kill is the kernel's count since boot; older samples lack it, so count from the first sample that has it.
+    base = next((x for x in samples if isinstance(x.get("oom_kill"), int)), None)
+    kills = last["oom_kill"] - base["oom_kill"] if base and isinstance(last.get("oom_kill"), int) else None
+    first = base or first
+    avail = [x["avail_gb"] for x in samples if isinstance(x.get("avail_gb"), (int, float))]
+    temps = [t for t in map(sample_temp, samples) if t is not None]
+    swap = [x["swap_used_gb"] for x in samples if isinstance(x.get("swap_used_gb"), (int, float))]
+    since = f"{pt(dt.datetime.fromisoformat(first['at'])):%b %-d %-I:%M %p} PT"
+    gb = lambda v: "–" if v is None else f"{v:.1f} GB"
+    now_t = sample_temp(last)
+    low_at = next((x for x in samples if x.get("avail_gb") == min(avail)), None) if avail else None
+    hot_at = next((x for x in samples if sample_temp(x) == max(temps)), None) if temps else None
+    when = lambda x: f" at {pt(dt.datetime.fromisoformat(x['at'])):%-I:%M %p} PT" if x else ""
+    rows = [
+        ["Free memory", f"{gb(last.get('avail_gb'))} of {gb(last.get('total_gb'))}",
+         f"lowest {gb(min(avail)) if avail else '–'}{when(low_at)}", f"hold under {RW.HOLD_GB} GB, kill under {RW.KILL_GB} GB"],
+        ["Swap in use", gb(last.get("swap_used_gb")) + (f" of {swap_total_gb:.0f} GB" if swap_total_gb else ""),
+         f"most {gb(max(swap)) if swap else '–'}", ""],
+        ["Hottest (GPU or zone)", "–" if now_t is None else f"{now_t:.0f} °C",
+         f"hottest {max(temps):.0f} °C{when(hot_at)}" if temps else "–", f"hold at {RW.TEMP_HOLD} °C"],
+        ["Free disk", "–" if last.get("disk_free_gb") is None else f"{last['disk_free_gb']:,.0f} GB"
+         + (f" of {disk_total_gb:,.0f} GB" if disk_total_gb else ""), "",
+         f"hold under {RW.DISK_HOLD_GB} GB"],
+        ["OOM kills (kernel)", "–" if kills is None else str(kills), f"since {since}", "earlyoom and the kernel"],
+        ["Desk agents running", str(last.get("agents", "–")), "", ""],
+    ]
+    bars = {}
+    tot, av = last.get("total_gb"), last.get("avail_gb")
+    if tot and av is not None:
+        used = lambda free: (tot - free) / tot
+        bars["Free memory"] = meter(
+            used(av), "bad" if av < RW.HOLD_GB else "warn" if av < RW.FAST_GB else "ok",
+            [(used(RW.HOLD_GB), f"hold: {RW.HOLD_GB} GB free", "#8b949e"), (used(RW.KILL_GB), f"kill: {RW.KILL_GB} GB free", "#f85149")],
+            used(min(avail)) if avail else None, f"{tot - av:.1f} GB in use of {tot:.1f} GB")
+    if now_t is not None:
+        bars["Hottest (GPU or zone)"] = meter(
+            now_t / TEMP_CRIT, "bad" if now_t >= RW.TEMP_HOLD else "warn" if now_t >= RW.TEMP_CLEAR else "ok",
+            [(RW.TEMP_CLEAR / TEMP_CRIT, f"a hold clears under {RW.TEMP_CLEAR} °C", "#8b949e"),
+             (RW.TEMP_HOLD / TEMP_CRIT, f"hold at {RW.TEMP_HOLD} °C", "#f85149")],
+            max(temps) / TEMP_CRIT if temps else None, f"scale 0 to {TEMP_CRIT} °C (critical trip point)")
+    sw = last.get("swap_used_gb")
+    if swap_total_gb and sw is not None:
+        bars["Swap in use"] = meter(sw / swap_total_gb, "warn" if sw > 0 else "ok", (),
+                                    max(swap) / swap_total_gb if swap else None, f"{sw:.1f} of {swap_total_gb:.0f} GB swap")
+    df = last.get("disk_free_gb")
+    if disk_total_gb and df is not None:
+        bars["Free disk"] = meter(
+            (disk_total_gb - df) / disk_total_gb, "bad" if df < RW.DISK_HOLD_GB else "warn" if df < 2 * RW.DISK_HOLD_GB else "ok",
+            [((disk_total_gb - RW.DISK_HOLD_GB) / disk_total_gb, f"hold: {RW.DISK_HOLD_GB} GB free", "#f85149")], None,
+            f"{disk_total_gb - df:.0f} GB used of {disk_total_gb:.0f} GB")
+    for r in rows:
+        r.append(bars.get(r[0], ""))
+    if age > MACH_STALE:
+        state = "STOPPED"
+        head = f"last sample {int(age // 60)} min ago: the resource watch has stopped"
+    elif hold is not None:
+        state = "HELD"
+        head = "the desk is held: " + (hold.strip().splitlines() or ["(no reason given)"])[0][:200]
+    elif kills or (last.get("avail_gb") is not None and last["avail_gb"] < RW.HOLD_GB):
+        state, head = "WARN", (f"{kills} OOM kill(s) since {since}" if kills else "free memory under the hold line")
+    else:
+        state, head = "OK", "healthy"
+    return state, head, rows, list(events)
+
+
+def read_abs(path):
+    try:
+        return open(path, encoding="utf-8").read()
+    except OSError:
+        return ""
+
+
+def machine_section(now):
+    """The Machine section (the resource watch's report), between markers so splice_section() can swap it in place."""
+    files = sorted(glob.glob(os.path.join(ROOT, "logs", "resources", "*.jsonl")))
+    samples = []
+    if files:
+        for line in open(files[-1], encoding="utf-8"):
+            try:
+                samples.append(json.loads(line))
+            except ValueError:
+                pass
+    hold = read("logs/RESOURCE_HOLD") if os.path.exists(os.path.join(ROOT, "logs", "RESOURCE_HOLD")) else None
+    events = []
+    for line in read("board/messages.jsonl").splitlines():
+        try:
+            m = json.loads(line)
+        except ValueError:
+            continue
+        if "logs/resources/" in (m.get("refs") or []):
+            events.append((m.get("at", ""), m.get("body", "")))
+    import shutil
+    m = re.search(r"^SwapTotal:\s+(\d+) kB", read_abs("/proc/meminfo"), re.M)
+    try:
+        disk = shutil.disk_usage("/").total / 1e9
+    except OSError:
+        disk = None
+    state, head, rows, events = machine_summary(samples, hold, now, events[-5:],
+                                                int(m.group(1)) / 1024 ** 2 if m else None, disk)
+    rows = [[E(a), f"{E(b)}{bar}", E(c), E(d)] for a, b, c, d, bar in rows]
+    ev = ("<h3>Latest resource events</h3><ul>" + "".join(
+        f"<li>{E(pt_text(a))}: {E(b[:300])}</li>" for a, b in reversed(events)) + "</ul>") if events else ""
+    return (f"{MACH_START}<section id=machine><h2>Machine</h2>"
+            f"<p>{badge(state)} {E(head)} <span class=m>· resource watch, updated {pt(now):%H:%M:%S} PT, every minute</span></p>"
+            f"{table(['Measure', 'Now', 'Today (UTC day)', 'Limit'], rows)}"
+            "<p class=m>Bars: the fill is now (blue fine, amber near a limit, red past it); grey and red ticks are the "
+            "hold and kill lines; the white mark is today's worst.</p>"
+            f"{ev}</section>{MACH_END}")
+
+
+def splice_section(page, start, end, section):
+    """Replace a marked section of a built page; None if the page lacks the markers."""
+    i, j = page.find(start), page.find(end)
+    if i < 0 or j < i:
+        return None
+    return page[:i] + section + page[j + len(end):]
+
+
 def write_page(out, make):
     """make(old_page_or_None) -> new page. Locked so the minute splice and the 10-minute rebuild never
     overwrite each other with a stale copy; atomic so the page is never half-written."""
@@ -473,7 +626,8 @@ def rule_link(name, has_card):
 def badge(s):
     color = {"OK": "#1a7f37", "UP": "#1a7f37", "PASS": "#1a7f37", "PROMOTED": "#1a7f37",
              "LATE": "#b35900", "PAPER": "#555", "WAITING": "#6e7781", "CANDIDATE": "#1a7f37",
-             "practice_pass": "#9a6700", "accepted": "#1f6feb", "STOPPING": "#6e7781"}.get(s, "#b42318")
+             "practice_pass": "#9a6700", "accepted": "#1f6feb", "STOPPING": "#6e7781",
+             "WARN": "#b35900"}.get(s, "#b42318")
     return f'<span class="b" style="background:{color}">{E(s)}</span>'
 
 
@@ -611,7 +765,15 @@ def build(now):
             warnings.append(f"Blocker ({blk['what']}): {blk['fix']}")
         hrows.append(["Desk manager (agent of agents)", badge(state), fmt(last), "busy: every 5 s · idle: 10 min",
                       f"<code>{E(info + paused)}</code>"])
+    mach = machine_section(now)
+    m_state = re.search(r'<span class="b"[^>]*>([^<]+)</span>', mach)
+    m_state = m_state.group(1) if m_state else "STOPPED"
+    if m_state != "OK":
+        warnings.append(f"Resource watch: {m_state} (see Machine)")
+    hrows.append(["Resource watch (memory, heat, disk)", badge(m_state), "", "every 10 s (2 s when memory is low)",
+                  '<code><a href="#machine">Machine section</a></code>'])
     out.append("<h2>Health</h2>" + table(["Part", "Status", "Last run", "Expected by", "Last outcome"], hrows))
+    out.append(mach)  # also refreshed every minute with Running now (--running)
 
     out.append(running_section(now))  # also refreshed every minute by the desk manager (--running)
 
@@ -760,7 +922,11 @@ def build(now):
            "details summary{cursor:pointer;color:#58a6ff;white-space:nowrap}details[open]{margin-top:4px}"
            ".b{color:#fff;border-radius:4px;padding:1px 6px;font-size:12px}"
            ".w{background:#2b1d0a;border:1px solid #b35900;padding:8px 12px;border-radius:6px}"
-           ".ok{background:#0f2417;border:1px solid #1a7f37;padding:8px 12px;border-radius:6px}.m{color:#8b949e}")
+           ".ok{background:#0f2417;border:1px solid #1a7f37;padding:8px 12px;border-radius:6px}.m{color:#8b949e}"
+           # Machine meters: a thin track, a rounded fill, 2px ticks for limits, a faint marker for today's worst
+           ".mt{position:relative;height:8px;width:260px;max-width:100%;margin-top:6px;background:#21262d;border-radius:4px}"
+           ".mf{height:100%;border-radius:4px}.mt i{position:absolute;top:-3px;width:2px;height:14px;margin-left:-1px}"
+           ".mt i.pk{background:#e6edf3;opacity:.55;height:8px;top:0}")
     return (f"<!doctype html><html><head><meta charset=utf-8><meta http-equiv=refresh content=300>"
             f"<title>Desk status</title><style>{css}</style></head><body><h1>Desk status</h1>"
             f"<p class=m>Generated {fmt(now)} · paper trading only · read-only page · <a href=flow>system flow diagram</a></p>{warn}{''.join(out)}{LIVE_JS}</body></html>")
@@ -769,12 +935,15 @@ def build(now):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(ROOT, "reports", "status.html"))
-    ap.add_argument("--running", action="store_true", help="only refresh the Running now section (cheap; run every minute)")
+    ap.add_argument("--running", action="store_true", help="only refresh the Running now and Machine sections (cheap; run every minute)")
     a = ap.parse_args(argv)
     now = dt.datetime.now(UTC)
     if a.running:
-        sec = running_section(now)
-        write_page(a.out, lambda old: (old and splice_running(old, sec)) or build(now))
+        sec, mach = running_section(now), machine_section(now)
+        def splice(old):
+            page = old and splice_running(old, sec)
+            return page and splice_section(page, MACH_START, MACH_END, mach)
+        write_page(a.out, lambda old: splice(old) or build(now))
     else:
         write_page(a.out, lambda old: build(now))
     print("wrote", a.out)

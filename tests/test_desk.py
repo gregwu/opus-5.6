@@ -2755,5 +2755,68 @@ class TestModelReplay(unittest.TestCase):
                 self.R.ROOT = saved
 
 
+class TestStatusMachine(unittest.TestCase):
+    """The status page's Machine section: the resource watch's report, from its samples."""
+
+    @staticmethod
+    def sample(at, avail, oom=3, temp=69.0, zone=76.7, swap=0.0):
+        return {"at": at, "oom_kill": oom, "avail_gb": avail, "total_gb": 121.7, "swap_used_gb": swap,
+                "gpu": {"temp": temp}, "thermal_max": zone, "disk_free_gb": 2459.2, "agents": 1}
+
+    def test_healthy_day(self):
+        now = dt.datetime(2026, 12, 27, 21, 35, 30, tzinfo=dt.timezone.utc)
+        s = [self.sample("2026-12-27T00:00:05+00:00", 60.0), self.sample("2026-12-27T12:00:00+00:00", 30.5, zone=91.2),
+             self.sample("2026-12-27T21:35:16+00:00", 52.9)]
+        state, head, rows, _ = SP.machine_summary(s, None, now)
+        self.assertEqual((state, head), ("OK", "healthy"))
+        r = {x[0]: x for x in rows}
+        self.assertEqual(r["Free memory"][1], "52.9 GB of 121.7 GB")
+        self.assertEqual(r["Free memory"][2], "lowest 30.5 GB at 4:00 AM PT")
+        self.assertEqual(r["Hottest (GPU or zone)"][1:3], ["77 °C", "hottest 91 °C at 4:00 AM PT"])
+        self.assertEqual(r["OOM kills (kernel)"][1:3], ["0", "since Dec 26 4:00 PM PT"])
+
+    def test_warn_held_stopped(self):
+        now = dt.datetime(2026, 12, 27, 21, 35, 30, tzinfo=dt.timezone.utc)
+        first = self.sample("2026-12-27T00:00:05+00:00", 60.0)
+        self.assertEqual(SP.machine_summary([first, self.sample("2026-12-27T21:35:16+00:00", 50.0, oom=5)], None, now)[:2],
+                         ("WARN", "2 OOM kill(s) since Dec 26 4:00 PM PT"))
+        self.assertEqual(SP.machine_summary([first, self.sample("2026-12-27T21:35:16+00:00", 9.0)], None, now)[0], "WARN")
+        held = SP.machine_summary([first, self.sample("2026-12-27T21:35:16+00:00", 11.0)], "memory: 11 GB free\n", now)
+        self.assertEqual(held[:2], ("HELD", "the desk is held: memory: 11 GB free"))
+        stale = SP.machine_summary([first, self.sample("2026-12-27T21:30:00+00:00", 50.0)], None, now)
+        self.assertEqual(stale[0], "STOPPED")
+        self.assertEqual(SP.machine_summary([], None, now)[0], "STOPPED")
+
+    def test_minute_refresh_splices_the_section(self):
+        page = "a" + SP.MACH_START + "old" + SP.MACH_END + "b"
+        self.assertEqual(SP.splice_section(page, SP.MACH_START, SP.MACH_END, "NEW"), "aNEWb")
+        self.assertIsNone(SP.splice_section("no markers", SP.MACH_START, SP.MACH_END, "NEW"))
+
+
+    def test_kills_count_from_the_first_sample_with_the_counter(self):
+        now = dt.datetime(2026, 12, 27, 21, 35, 30, tzinfo=dt.timezone.utc)
+        old = self.sample("2026-12-27T00:00:05+00:00", 60.0)
+        del old["oom_kill"]
+        s = [old, self.sample("2026-12-27T03:49:00+00:00", 55.0, oom=7), self.sample("2026-12-27T21:35:16+00:00", 52.9, oom=8)]
+        r = {x[0]: x for x in SP.machine_summary(s, None, now)[2]}
+        self.assertEqual(r["OOM kills (kernel)"][1:3], ["1", "since Dec 26 7:49 PM PT"])
+
+    def test_meters(self):
+        now = dt.datetime(2026, 12, 27, 21, 35, 30, tzinfo=dt.timezone.utc)
+        s = [self.sample("2026-12-27T03:49:00+00:00", 40.0, zone=96.0), self.sample("2026-12-27T21:35:16+00:00", 20.0, zone=89.0)]
+        r = {x[0]: x for x in SP.machine_summary(s, None, now, swap_total_gb=16, disk_total_gb=3700)[2]}
+        mem = r["Free memory"][4]
+        self.assertIn("width:83.6%", mem)                 # (121.7 - 20) / 121.7 in use
+        self.assertIn("#d29922", mem)                     # amber: under 24 GB free, above the 12 GB hold
+        self.assertIn("kill: 6 GB free", mem)
+        self.assertIn("left:83.6%", mem)                  # today's worst is now
+        hot = r["Hottest (GPU or zone)"][4]
+        self.assertIn("#d29922", hot)                     # 89 C: past the 88 C clear line, under the 95 C hold
+        self.assertIn('class=pk style="left:92.3%"', hot)  # 96 / 104
+        self.assertEqual(r["Swap in use"][1], "0.0 GB of 16 GB")
+        self.assertIn("#58a6ff", r["Free disk"][4])
+        self.assertEqual(r["OOM kills (kernel)"][4], "")  # a count, not a bar
+        self.assertEqual(SP.machine_summary(s, None, now)[2][1][4], "")  # no swap total: no bar
+
 if __name__ == "__main__":
     unittest.main()
