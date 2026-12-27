@@ -2361,6 +2361,10 @@ class TestTurnChecks(unittest.TestCase):
                                           "old\n", "old\n- 5m: H1 2.9%/base 2.0% (n=3009), H2 4.0%/base 4.1%. HOLDS both halves.\n",
                                           "", [], None)
         self.assertIn("4.0% vs base 4.1%", body)
+        self.assertIn("HOLDS both halves.'", body)                  # the whole line is quoted, not cut mid-way
+        fix = ("Turn 20 claimed 5m RSI/MACD divergence holds in BOTH halves. **This was wrong.** Half2: RSI 5m 4.0% vs "
+               "base 4.1% (no lift)\nCORRECTION (turn 21): holds in both halves is false: H2 4.0%/base 4.1%")
+        self.assertEqual(TC.false_both_halves(fix), [])               # correcting an old claim is not a claim
 
     def test_ensemble_findings(self):
         TC = self.TC
@@ -2412,6 +2416,30 @@ class TestTurnChecks(unittest.TestCase):
         self.assertIn("board/outbox.jsonl", t)
         t = TC.monitor_task({"kind": "code", "name": "c", "what": "code try 1", "agent": "coder"})
         self.assertIn('to ["coder"]', t)
+        self.assertIn("json.dumps", t)                                # writes its posts with Python, then checks them
+        self.assertIn('print("OK")', t)
+        self.assertNotIn("POSTED NOTHING", t)
+        t = TC.monitor_task({"kind": "code", "name": "c", "what": "code try 1", "retry": ["board/outbox.jsonl line 1: not JSON"]})
+        self.assertIn("POSTED NOTHING: the desk refused board/outbox.jsonl line 1: not JSON", t)
+
+    def test_refused_monitor_post_is_retried_once(self):
+        import desk_manager as M
+        saved = M.run_agent
+        def fake(*a, **k):
+            M._tl.applied, M._tl.rejected = [], ["board/outbox.jsonl line 1: not JSON"]
+            return False, "applied nothing; rejected ['board/outbox.jsonl line 1: not JSON']"
+        M.run_agent = fake
+        try:
+            st = {"ideas": {}, "events": [], "agent_runs": 0, "agent_log": []}
+            M.queue_monitor(st, {"kind": "ensemble", "name": "e", "what": "turn 22"})
+            M.run_monitor(st, st["monitor_queue"][0])
+            self.assertEqual(st["monitor_queue"][0]["retry"], ["board/outbox.jsonl line 1: not JSON"])
+            M.queue_monitor(st, {"kind": "ensemble", "name": "e", "what": "turn 23"})
+            self.assertEqual([q["what"] for q in st["monitor_queue"]], ["turn 22", "turn 23"])  # newer turn still queued
+            M.run_monitor(st, st["monitor_queue"][0])
+            self.assertEqual([q["what"] for q in st["monitor_queue"]], ["turn 23"])   # only one retry
+        finally:
+            M.run_agent = saved
 
     def test_manager_runs_the_checks_and_queues_the_monitor(self):
         import desk_manager as M, board, transcripts as TR, ensembles as EN

@@ -16,6 +16,8 @@ from collections import Counter
 STEP_DONE = re.compile(r"(?i)\bsteps?\s+(\d+)(?:\s*(?:-|–|to)\s*(\d+))?\s+(?:is\s+|are\s+)?done\b")
 APPROX = re.compile(r"~\s?\d+(?:\.\d+)?\s?%")
 BOTH = re.compile(r"(?i)\b(?:holds?|held|lifts?)\b.*\bboth\s+halves\b|\bboth\s+halves\b.*\b(?:holds?|held)\b")
+CORRECTING = re.compile(r"(?i)\bcorrect(?:ion|ed)\b|\b(?:was|is)\s+(?:wrong|false|incorrect)\b|\bclaimed\b"
+                        r"|\b(?:does|did)\s*n[o']t\s+hold|\bnot\s+(?:hold|carried)|✗")
 VS_BASE = re.compile(r"(?i)(\d+(?:\.\d+)?)\s?%\s*(?:/|vs\.?|versus)\s*(?:the\s+)?(?:half\s*\d\s+)?base\s*(\d+(?:\.\d+)?)\s?%"
                      r"|(\d+(?:\.\d+)?)\s?%\s*(?:vs\.?|versus)\s*(\d+(?:\.\d+)?)\s?%\s*(?:half\s*\d\s+)?base\b")
 COUNTED = re.compile(r"\bn\s*=\s*\d|\d[\d,]*\s+of\s+\d")
@@ -46,7 +48,7 @@ def false_both_halves(text, margin=0.2):
     (e.g. 'H2 4.0%/base 4.1%. HOLDS both halves'). margin: percentage points a rate must clear its base by."""
     out = []
     for l in (text or "").splitlines():
-        if BOTH.search(l):
+        if BOTH.search(l) and not CORRECTING.search(l):   # a line correcting an old claim is not a claim
             pairs = [(m[0] or m[2], m[1] or m[3]) for m in VS_BASE.findall(l)]
             bad = [(r, b) for r, b in pairs if float(r) - float(b) < margin]
             if bad:
@@ -118,7 +120,8 @@ def ensemble_findings(name, turn, applied, rejected, note_text, old_memory, new_
     both = false_both_halves((note_text or "") + "\n" + delta)
     if both:
         lines.append("Claims 'both halves' where a half shows no lift over its base: "
-                     + " | ".join(f"{l[:140]} ({', '.join(f'{r}% vs base {b}%' for r, b in bad)})" for l, bad in both[:3])
+                     + " | ".join(f"'{l[:300]}{'...' if len(l) > 300 else ''}' (no lift: {', '.join(f'{r}% vs base {b}%' for r, b in bad)})"
+                                for l, bad in both[:3])
                      + ". A feature holds only if EACH half's rate is above THAT half's base; otherwise it does not go"
                        " into the combination step. Correct it in memory.md with a CORRECTION line at the end.")
     if "ONE STEP PER TURN" in (brief or ""):
@@ -167,6 +170,8 @@ def monitor_task(item, human="greg"):
         files = f"the idea card ideas/{name}.md and, if it exists, backtests/agent_rules/{name}.py"
         to = f'["{item.get("agent") or human}"]'
         rules = ""
+    retry = (f"YOUR LAST TRY AT THIS REVIEW POSTED NOTHING: the desk refused {'; '.join(item['retry'])[:600]}. Write the"
+             f" review again and check the file as below.\n" if item.get("retry") else "")
     return f"""MONITOR REVIEW of {item['what']}. You are the desk's monitor: you read what an agent just did, check it
 against the desk rules (CLAUDE.md, AGENTS.md) and its brief or card, and post corrections on the board. You change
 nothing else: write ONLY board/outbox.jsonl.
@@ -197,10 +202,18 @@ CHECK what needs judgment (the facts above are already posted; repeat them only 
    its TASK would have prevented it.
 You may rerun a work/ script or use pandas to check a number (the data stops before 2026-11-01): at most 6 commands.
 
-POST at most 3 messages, one JSON object per line in board/outbox.jsonl, keys to, topic, body, refs:
+{retry}POST at most 3 messages, one JSON object per line in board/outbox.jsonl, keys to, topic, body, refs:
 - to {to}, topic "note": numbered corrections, each naming the file and the number it is about, then what to do next.
 - to ["director"], topic "request": a change to an agent prompt or a limit that would prevent this next time, only if one would.
 - to ["{human}"], topic "request": a change to desk CODE or to a brief (only the human makes those): what, where, why,
   with the evidence. Only if needed.
 If everything was fine, post one short note saying what you checked. Each body at most 2000 characters.
+WRITE the file with Python so every line is valid JSON (never type JSON by hand: quotes and newlines in a body break it):
+python3 - <<'EOF'
+import json
+m = [{{"to": {to}, "topic": "note", "body": '''1) ...''', "refs": []}}]
+open("board/outbox.jsonl", "w").write("".join(json.dumps(x) + "\\n" for x in m))
+EOF
+Then CHECK it and fix it until this prints OK; a line that does not parse is thrown away and nothing is posted:
+  python3 -c 'import json; [json.loads(l) for l in open("board/outbox.jsonl") if l.strip()]; print("OK")'
 """

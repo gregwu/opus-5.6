@@ -1399,7 +1399,7 @@ def read_text(path, limit=None):
 def queue_monitor(st, item):
     """Queue a monitor review (kind ensemble|code, name, what, event, desk, notes, printed, log_tail, agent)."""
     q = st.setdefault("monitor_queue", [])
-    if any(x["kind"] == item["kind"] and x["name"] == item["name"] for x in q):
+    if any(x["kind"] == item["kind"] and x["name"] == item["name"] and not x.get("retry") for x in q):
         return   # one review per name at a time: the newer work replaces the older
     if len(q) >= MONITOR_QUEUE:
         event(st, item["name"], f"monitor queue full ({MONITOR_QUEUE}): {item['what']} not reviewed")
@@ -1427,6 +1427,12 @@ def run_monitor(st, q):
                         {"MAX_TURNS": "12", "LOCAL_AGENT_TOOLS": "terminal,file"}, allow_role="review", agent="monitor")
     DA.record_run(st, "monitor", "monitor", ok, name=q["name"], note=msg)
     event(st, q["name"], f"monitor review of {q['what']}: {msg}")
+    refused = [r for r in _tl.rejected if r.startswith("board/outbox.jsonl")]
+    if refused and not q.get("retry") and not stopped_by_signal(msg):
+        # its post was thrown away: one more try, told why, ahead of newer reviews of the same name
+        st["monitor_seq"] = st.get("monitor_seq", 0) + 1
+        st.setdefault("monitor_queue", []).insert(0, dict(q, retry=refused, id=st["monitor_seq"]))
+        event(st, q["name"], f"monitor post refused, retrying once: {refused[0][:200]}")
 
 
 def check_ensemble_turn(st, name, turn, old_memory, msg):
