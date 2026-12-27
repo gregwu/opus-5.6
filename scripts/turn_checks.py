@@ -131,12 +131,19 @@ def monitor_task(item, human="greg"):
     """The monitor agent's task for one queued review (item: see desk_manager.queue_monitor). Pure."""
     name, kind = item["name"], item["kind"]
     if kind == "ensemble":
-        files = (f"its brief ensembles/{name}/brief.md, memory ensembles/{name}/memory.md, the note(s) it saved: "
-                 f"{', '.join(item.get('notes') or []) or 'NONE'}, and its scripts in ensembles/{name}/work/")
+        files = (f"its brief ensembles/{name}/brief.md, memory ensembles/{name}/memory.md, the note THIS turn saved: "
+                 f"{', '.join(item.get('notes') or []) or 'NONE (older notes in notes/ are from earlier turns: do not review them as this turn)'}"
+                 f", and its scripts in ensembles/{name}/work/")
         to = f'["{name}"]'
+        rules = (f"\nWHAT THE ENSEMBLE MAY WRITE (never advise otherwise: anything else is refused): ONE new note per turn"
+                 f" (ensembles/{name}/notes/<date>-<n>.md, never an old note edited); memory.md append-only (old lines"
+                 f" kept, corrections as new lines at the end); scripts ensembles/{name}/work/<name>.py (at most 20,"
+                 f" update one when full); idea cards in ideas/. state.json and brief.md are the desk's: never ask the"
+                 f" ensemble to write them.")
     else:
         files = f"the idea card ideas/{name}.md and, if it exists, backtests/agent_rules/{name}.py"
         to = f'["{item.get("agent") or human}"]'
+        rules = ""
     return f"""MONITOR REVIEW of {item['what']}. You are the desk's monitor: you read what an agent just did, check it
 against the desk rules (CLAUDE.md, AGENTS.md) and its brief or card, and post corrections on the board. You change
 nothing else: write ONLY board/outbox.jsonl.
@@ -144,7 +151,7 @@ nothing else: write ONLY board/outbox.jsonl.
 WHAT THE DESK RECORDED (plain code, facts): {item.get('event', '')[:1500]}
 {item.get('desk') or 'The desk check found nothing.'}
 
-READ in /workspace: {files}.
+READ in /workspace: {files}.{rules}
 
 WHAT ITS COMMANDS PRINTED LAST (Hermes's record):
 {(item.get('printed') or 'nothing recorded')[-TAIL:]}
@@ -156,7 +163,8 @@ CHECK what needs judgment (the facts above are already posted; repeat them only 
 1. Every number in the note: printed by a command (above, or a work/ script you rerun)? A rate with no count is not measured.
 2. A "tradable" test or a rate computed only on days already known to be winners (outcome selection).
 3. A return a buyer could not get: a first-hour HIGH, a close used before it happened.
-4. Peeking: a feature built from a bar that was not complete at the decision time.
+4. Peeking: a feature built from a bar that was not complete at the decision time. And the opposite: indicators
+   that need 20+ bars built from one day's bars only come out empty; history from earlier days is allowed.
 5. Counts that disagree with the brief's base rate, or windows that differ between steps.
 6. Many cuts: buckets kept after slicing many features or groups are leads, not findings.
 7. The brief's process: one step per turn, steps in order, both halves, the tradable test before any card.

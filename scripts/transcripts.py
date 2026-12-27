@@ -6,7 +6,7 @@ trust: it looks in the run's Hermes session for the tool calls and their output.
 Each slot has its own Hermes profile ($HERMES_HOME), and runs in one profile never overlap (local_agent.sh locks it),
 so a run's session is the first session in that profile's state.db that started at or after the run began.
 """
-import json, os, sqlite3
+import json, os, re, sqlite3
 
 SCORERS = ("scripts/score_trades.py", "scripts/score_rule.py")
 
@@ -57,7 +57,17 @@ def ran_scorer(home, since, needles=SCORERS):
     return False, f"ran {len(calls)} re-score command(s) but none printed a score (session {sid})"
 
 
-NUMBERS = ("%", "t=", "n=", "mean", "trades")
+MEASURED = re.compile(r"\d%|\bn\s*=\s*\d|\bt\s*=\s*-?\d|\btrades\W+\d")   # a figure, not a format string
+CODE = re.compile(r"^\s*(?:def |import |from \w+ import |for .+:$|if .+:$|return\b|\w+(?:\[[^]]*\])? = )")
+
+
+def is_measurement(text):
+    """True if a command's output holds measured figures (3.5%, n=810, t=-2.1), not source code being shown."""
+    lines = [l for l in text.splitlines() if l.strip()]
+    if not lines:
+        return False
+    code = sum(1 for l in lines if CODE.match(l))
+    return bool(MEASURED.search(text)) and code / len(lines) < 0.3
 
 
 def printed_numbers(home, since, n=3, chars=700):
@@ -78,8 +88,7 @@ def printed_numbers(home, since, n=3, chars=700):
             text = json.loads(content).get("output") if content else None
         except (ValueError, TypeError, AttributeError):
             text = None
-        if isinstance(text, str) and "Traceback" not in text and any(k in text for k in NUMBERS) \
-                and any(ch.isdigit() for ch in text):
+        if isinstance(text, str) and "Traceback" not in text and is_measurement(text):
             out.append(text.strip()[-chars:])
             if len(out) >= n:
                 break

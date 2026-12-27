@@ -2374,6 +2374,15 @@ class TestTurnChecks(unittest.TestCase):
                                              "Step 1 done\n", "Step 1 done\nStep 2 done\n", brief, [], hist)
         self.assertIsNone(body)                                              # a clean turn posts nothing
 
+    def test_printed_numbers_skip_source_code(self):
+        import transcripts as TR
+        code = ("cnt = int(mask.sum())\nif cnt < 5:\n    continue\np = base_rate / 100\n"
+                "se = np.sqrt(p * (1-p) / n) if n > 0 else 0.01\nprint(f'{h}: base_rate={base_rate:.1f}%')")
+        self.assertFalse(TR.is_measurement(code))                            # a script being shown, not a result
+        self.assertTrue(TR.is_measurement("half1: 6.0% (n=810)\nhalf2: 7.1% (n=603)"))
+        self.assertTrue(TR.is_measurement("trades=150 t=-2.57"))
+        self.assertFalse(TR.is_measurement("Saved to step4_htf.csv"))
+
     def test_code_findings_and_monitor_task(self):
         TC = self.TC
         log = "premaster_div_macd_cross\n" * 3 + "Response remained truncated after 4 continuation attempts\n"
@@ -2384,6 +2393,9 @@ class TestTurnChecks(unittest.TestCase):
                              "desk": body, "notes": ["ensembles/e/notes/n.md"], "printed": "t=1.2"})
         self.assertIn("ensembles/e/notes/n.md", t)
         self.assertIn('to ["e"]', t)
+        self.assertIn("never ask the ensemble to write them", t)              # state.json, brief.md
+        t0 = TC.monitor_task({"kind": "ensemble", "name": "e", "what": "turn 4", "notes": []})
+        self.assertIn("older notes in notes/ are from earlier turns", t0)
         self.assertIn("board/outbox.jsonl", t)
         t = TC.monitor_task({"kind": "code", "name": "c", "what": "code try 1", "agent": "coder"})
         self.assertIn('to ["coder"]', t)
