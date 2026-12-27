@@ -2642,6 +2642,35 @@ class TestResourceWatch(unittest.TestCase):
         self.assertIn("GB disk free", RW.decide(dict(self.s(50), disk_free_gb=RW.DISK_HOLD_GB - 1), st)[0])
         self.assertIsNone(RW.decide(dict(self.s(50), disk_free_gb=None), st)[0])   # not read: no hold
 
+    def test_falling_memory_holds_and_stops_early(self):
+        RW = self.RW
+        st = {"held": None, "healthy": 0}
+        for t, g in ((0, 60), (10, 60), (20, 60)):                           # steady: nothing
+            reason, kill, st = RW.decide(dict(self.s(g), t=t), st)
+        self.assertIsNone(reason)
+        st = {"held": None, "healthy": 0}
+        for t, g in ((0, 40), (2, 36), (4, 32), (6, 28)):                   # -2 GB/s: 120 GB/min
+            reason, kill, st = RW.decide(dict(self.s(g), t=t), st)
+        self.assertIn("falling", reason)                                     # well above HOLD_GB, held anyway
+        self.assertFalse(kill)                                               # 28 GB free: not low yet, no stop
+        reason, kill, st = RW.decide(dict(self.s(20), t=10), st)
+        self.assertTrue(kill)                                                # low and under KILL_GB within KILL_AHEAD
+        st = {"held": None, "healthy": 0}
+        for t, g in ((0, 40), (10, 39.5), (20, 39), (30, 38.5)):            # 3 GB/min from 38.5: no hurry
+            reason, kill, st = RW.decide(dict(self.s(g), t=t), st)
+        self.assertIsNone(reason)
+        self.assertFalse(kill)
+        self.assertEqual(len(st["recent"]), 4)
+        reason, kill, st = RW.decide(dict(self.s(50), t=200), st)          # old samples drop out of the trend
+        self.assertEqual(len(st["recent"]), 1)
+
+    def test_units_and_oom_counter(self):
+        RW = self.RW
+        self.assertEqual((RW.gb("1.5GiB"), RW.gb("300MiB"), RW.gb("0B"), RW.gb("")), (1.5, 0.3, 0.0, 0.0))
+        self.assertIsNone(RW.trend([], 10, 50))
+        self.assertAlmostEqual(RW.trend([(0, 50), (5, 45)], 10, 40), -1.0)
+        self.assertIsInstance(RW.oom_kills(), (int, type(None)))
+
     def test_manager_holds_on_the_file(self):
         import desk_manager as M
         out = M.blockers({}, hold="only 9.0 GB memory free")
