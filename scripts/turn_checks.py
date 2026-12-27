@@ -15,6 +15,9 @@ from collections import Counter
 
 STEP_DONE = re.compile(r"(?i)\bsteps?\s+(\d+)(?:\s*(?:-|–|to)\s*(\d+))?\s+(?:is\s+|are\s+)?done\b")
 APPROX = re.compile(r"~\s?\d+(?:\.\d+)?\s?%")
+BOTH = re.compile(r"(?i)\b(?:holds?|held|lifts?)\b.*\bboth\s+halves\b|\bboth\s+halves\b.*\b(?:holds?|held)\b")
+VS_BASE = re.compile(r"(?i)(\d+(?:\.\d+)?)\s?%\s*(?:/|vs\.?|versus)\s*(?:the\s+)?(?:half\s*\d\s+)?base\s*(\d+(?:\.\d+)?)\s?%"
+                     r"|(\d+(?:\.\d+)?)\s?%\s*(?:vs\.?|versus)\s*(\d+(?:\.\d+)?)\s?%\s*(?:half\s*\d\s+)?base\b")
 COUNTED = re.compile(r"\bn\s*=\s*\d|\d[\d,]*\s+of\s+\d")
 REFUSALS = {"memory": "memory is append-only", "note": "notes are never overwritten"}
 ESCALATE_AFTER = 3      # the same refusal this many turns in a row: a question to the human
@@ -36,6 +39,19 @@ def steps_done(text):
 def approx_rates(text):
     """Lines that give a rate as '~12%' with no count (n=..., 'x of y') on the same line."""
     return [l.strip() for l in (text or "").splitlines() if APPROX.search(l) and not COUNTED.search(l)]
+
+
+def false_both_halves(text, margin=0.2):
+    """Lines that claim a feature holds in both halves while a rate on the same line is not above its base
+    (e.g. 'H2 4.0%/base 4.1%. HOLDS both halves'). margin: percentage points a rate must clear its base by."""
+    out = []
+    for l in (text or "").splitlines():
+        if BOTH.search(l):
+            pairs = [(m[0] or m[2], m[1] or m[3]) for m in VS_BASE.findall(l)]
+            bad = [(r, b) for r, b in pairs if float(r) - float(b) < margin]
+            if bad:
+                out.append((l.strip(), bad))
+    return out
 
 
 def name_typos(text, name, top=3):
@@ -98,6 +114,13 @@ def ensemble_findings(name, turn, applied, rejected, note_text, old_memory, new_
     if approx:
         lines.append("Not measured: rates with no count, e.g. " + " | ".join(a[:120] for a in approx[:3])
                      + ". Report n and the rate, or write 'not measured'.")
+    delta = new_memory[len(old_memory):] if (new_memory or "").startswith(old_memory or "") else (new_memory or "")
+    both = false_both_halves((note_text or "") + "\n" + delta)
+    if both:
+        lines.append("Claims 'both halves' where a half shows no lift over its base: "
+                     + " | ".join(f"{l[:140]} ({', '.join(f'{r}% vs base {b}%' for r, b in bad)})" for l, bad in both[:3])
+                     + ". A feature holds only if EACH half's rate is above THAT half's base; otherwise it does not go"
+                       " into the combination step. Correct it in memory.md with a CORRECTION line at the end.")
     if "ONE STEP PER TURN" in (brief or ""):
         before = steps_done(old_memory)
         delta = new_memory[len(old_memory):] if (new_memory or "").startswith(old_memory or "") else ""
@@ -166,6 +189,8 @@ CHECK what needs judgment (the facts above are already posted; repeat them only 
 4. Peeking: a feature built from a bar that was not complete at the decision time. And the opposite: indicators
    that need 20+ bars built from one day's bars only come out empty; history from earlier days is allowed.
 5. Counts that disagree with the brief's base rate, or windows that differ between steps.
+5b. Every "holds in both halves" claim: compare EACH half's rate with THAT half's base (not the overall base). A half
+   at or below its base means it does not hold, whatever the other half shows. Say which half fails, with the numbers.
 6. Many cuts: buckets kept after slicing many features or groups are leads, not findings.
 7. The brief's process: one step per turn, steps in order, both halves, the tradable test before any card.
 8. For a failed code try: why no file (going round the same question, a wrong name, the output cap), and what in

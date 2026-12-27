@@ -2350,6 +2350,18 @@ class TestTurnChecks(unittest.TestCase):
                          ["hit rate ~12%"])
         self.assertEqual([self.TC.ordinal(k) for k in (1, 2, 3, 4, 11, 22)], ["1st", "2nd", "3rd", "4th", "11th", "22nd"])
 
+    def test_false_both_halves(self):
+        TC = self.TC
+        bad = TC.false_both_halves("- 5m RSI: Div=1 H1 2.9%/base 2.0% (+0.9pp, n=3009), H2 4.0%/base 4.1%. HOLDS both halves.\n"
+                                   "**MACD 5m:** Half1 3.1% vs 2.0% base. Half2 4.1% vs 4.1% base. HOLDS in both halves.")
+        self.assertEqual([x[1] for x in bad], [[("4.0", "4.1")], [("4.1", "4.1")]])   # both wordings
+        self.assertEqual(TC.false_both_halves("PM vol: H1 6.0%/base 1.6%, H2 7.1%/base 4.2%. Holds in both halves."), [])
+        self.assertEqual(TC.false_both_halves("H2 4.0%/base 4.1%: does not hold"), [])   # no both-halves claim
+        body, _, _ = TC.ensemble_findings("e", 20, ["ensembles/e/notes/n.md"], [], "",
+                                          "old\n", "old\n- 5m: H1 2.9%/base 2.0% (n=3009), H2 4.0%/base 4.1%. HOLDS both halves.\n",
+                                          "", [], None)
+        self.assertIn("4.0% vs base 4.1%", body)
+
     def test_ensemble_findings(self):
         TC = self.TC
         brief = "## ONE STEP PER TURN\n1. ...\n"
@@ -2393,7 +2405,8 @@ class TestTurnChecks(unittest.TestCase):
                              "desk": body, "notes": ["ensembles/e/notes/n.md"], "printed": "t=1.2"})
         self.assertIn("ensembles/e/notes/n.md", t)
         self.assertIn('to ["e"]', t)
-        self.assertIn("never ask the ensemble to write them", t)              # state.json, brief.md
+        self.assertIn("never ask the ensemble to write them", t)
+        self.assertIn("THAT half's base", t)              # state.json, brief.md
         t0 = TC.monitor_task({"kind": "ensemble", "name": "e", "what": "turn 4", "notes": []})
         self.assertIn("older notes in notes/ are from earlier turns", t0)
         self.assertIn("board/outbox.jsonl", t)
