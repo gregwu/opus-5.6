@@ -533,7 +533,7 @@ def ensembles_section(root, ideas):
         ts = [i["practice"]["t"] for i in mine if "t" in (i.get("practice") or {})]
         status = e["status"] + (f" ({s['paused_by']})" if s.get("paused_by") else "") + (f" ({e['error']})" if e["error"] else "")
         rows.append([f"<b>{E(n)}</b>", badge("OK" if e["status"] == "open" else e["status"]) + f" {E(status)}",
-                     E(m.get("lead", "?")), f"{len(s.get('turns', []))}/{m.get('total_runs', '?')} ({m.get('runs_per_day', '?')}/day)",
+                     E(m.get("lead", "?")), f"{len(s.get('turns', []))}/{'no cap' if m.get('total_runs', '?') is None else m.get('total_runs', '?')} ({'no cap' if m.get('runs_per_day', '?') is None else m.get('runs_per_day', '?')}/day)",
                      str(len(mine)), f"{max(ts):.2f}" if ts else "-", str(s.get("rejects_in_row", 0)),
                      E(pt_text((s.get("turns") or ["never"])[-1]))])
     return ("<h2>Ensembles</h2><p class=m>Standing teams, one question each (ensembles/&lt;name&gt;/brief.md is yours). "

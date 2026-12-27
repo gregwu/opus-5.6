@@ -28,6 +28,7 @@ CLEAR_GB = 20          # ... and above this for CLEAR_SAMPLES samples in a row: 
 KILL_GB = 6            # below this: also stop the desk's running agents
 PSI_HOLD = 10.0        # memory 'full' stall, % of the last 10 s
 TEMP_HOLD = 95         # degrees C, GPU or any thermal zone (a first guess: the log shows what is normal here)
+DISK_HOLD_GB = 50      # free on / (repo, /tmp sandboxes, Docker) below this: hold the desk
 CLEAR_SAMPLES = 6
 KEEP_DAYS = 14
 DOCKER_EVERY = 6       # containers are listed every 6th sample (docker ps is slow)
@@ -108,10 +109,18 @@ def sample(k=0):
          "psi_mem": psi(read("/proc/pressure/memory")), "psi_cpu": psi(read("/proc/pressure/cpu")),
          "psi_io": psi(read("/proc/pressure/io")), "load1": float((read("/proc/loadavg") or "0").split()[0]),
          "gpu": gpu(), "thermal_max": thermal_max(), "top": top_procs(),
-         "agents": agent_pids().__len__()}
+         "agents": agent_pids().__len__(), "disk_free_gb": disk_free_gb()}
     if k % DOCKER_EVERY == 0:
         s["containers"] = containers()
     return s
+
+
+def disk_free_gb(path="/"):
+    try:
+        st = os.statvfs(path)
+        return round(st.f_bavail * st.f_frsize / 1e9, 1)
+    except OSError:
+        return None
 
 
 def decide(s, state):
@@ -124,6 +133,8 @@ def decide(s, state):
     temps = [t for t in ((s.get("gpu") or {}).get("temp"), s.get("thermal_max")) if t is not None]
     if temps and max(temps) >= TEMP_HOLD:
         reasons.append(f"{max(temps):.0f} C (hold at {TEMP_HOLD})")
+    if s.get("disk_free_gb") is not None and s["disk_free_gb"] < DISK_HOLD_GB:
+        reasons.append(f"only {s['disk_free_gb']:.0f} GB disk free (hold under {DISK_HOLD_GB})")
     held, healthy = state.get("held"), state.get("healthy", 0)
     if reasons:
         return "; ".join(reasons), s["avail_gb"] < KILL_GB, {"held": "; ".join(reasons), "healthy": 0}
@@ -180,7 +191,7 @@ def summary(s):
     return (f"{s['at']}: {s['avail_gb']} GB free of {s['total_gb']}, swap {s['swap_used_gb']} GB, memory stall "
             f"{(s.get('psi_mem') or {}).get('full', '?')}%, load {s.get('load1')}, GPU {g.get('temp', '?')} C "
             f"{g.get('power_w', '?')} W {g.get('util', '?')}%, hottest zone {s.get('thermal_max', '?')} C, "
-            f"agents {s.get('agents', '?')}; biggest: {top}")
+            f"disk {s.get('disk_free_gb', '?')} GB free, agents {s.get('agents', '?')}; biggest: {top}")
 
 
 def post(body):

@@ -3,8 +3,8 @@ name: premarket_movers
 owner: greg
 status: open
 lead: analyst
-runs_per_day: 16
-total_runs: 40
+runs_per_day: none
+total_runs: none
 stop_after_rejects: 3
 ---
 QUESTION (greg, 2026-12-26): which PRE-MARKET patterns pick out a ticker that will rise more than 5% after the open,

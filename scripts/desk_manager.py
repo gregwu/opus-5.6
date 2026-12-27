@@ -19,7 +19,7 @@ again is a liability. The rules it enforces, whatever any agent says:
   - practice scoring includes an automatic no-peek check; every scoring is a trial in reports/trials.csv
   - ONE exam run per rule, and only for the exact file the Skeptic reviewed (sha256 must match)
   - a passing exam is marked CANDIDATE: promotion to playbook.md stays with you
-  - at most MAX_AGENT_RUNS agent runs per UTC day; nothing runs while logs/MANAGER_PAUSE exists
+  - at most MAX_AGENT_RUNS agent runs per UTC day (None: no cap); nothing runs while logs/MANAGER_PAUSE exists
 BLOCKERS: anything only a person can fix (a card with no data, an agent that failed twice, the model or Firecrawl
 down, a CANDIDATE waiting for your decision...) is listed with what to do at the top of reports/manager.md,
 in reports/manager_state.json["blockers"], and as a warning on the status page.
@@ -64,11 +64,22 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 EXAM = "2026-11-01"
 TICK = 600                      # seconds between passes when there is nothing to do
 BUSY_PAUSE = 5                  # seconds between passes while there is work (keep the desk busy)
-MAX_AGENT_RUNS = 96             # local model runs per UTC day (Quant + Skeptic + idle Scout); the Coach and the
-                                # weekly Scout queue behind the same lock (local_agent.sh waits up to an hour)
+MAX_AGENT_RUNS = None           # local model runs per UTC day; None: no cap (the human, 2026-12-27): the slots
+                                # (agents/manager.json) and the resource watch's hold (logs/RESOURCE_HOLD) set the pace
 AGENT_BACKLOG = 2               # import more only while fewer ideas than this wait for an agent (Quant / Skeptic)
-IDLE_SCOUTS_PER_DAY = 8         # Scout runs when nothing is left to import or score: first the improvement Scout
+IDLE_SCOUTS_PER_DAY = None      # (None: no cap) Scout runs when nothing is left to import or score: first the improvement Scout
                                 # (answers the latest rejection study), then the web Scout (what moved the markets)
+
+
+def cap_room(n, cap):
+    """How many more runs a cap allows (None: no cap)."""
+    return float("inf") if cap is None else cap - n
+
+
+def show_cap(cap):
+    return "no cap" if cap is None else cap
+
+
 STUDY_EVERY = 10                # re-run scripts/rejection_study.py after this many new practice verdicts
 MAX_QUANT_TRIES = 2
 AGENT_TIMEOUT = 3600
@@ -346,7 +357,7 @@ def blockers(ideas, paused=False, model_up=True, firecrawl_up=True, image_ok=Tru
         out.append(("vLLM", f"the local model is not answering at {VLLM}, {len(waiting)} idea(s) wait for an agent: "
                             "start it (opus/local-llm.md)"))
     if waiting and model_up and not budget_left:
-        out.append(("budget", f"{MAX_AGENT_RUNS} agent runs used today, {len(waiting)} idea(s) wait: resumes at {utc_midnight_pt()} (00:00 UTC) "
+        out.append(("budget", f"{show_cap(MAX_AGENT_RUNS)} agent runs used today, {len(waiting)} idea(s) wait: resumes at {utc_midnight_pt()} (00:00 UTC) "
                               "(raise MAX_AGENT_RUNS to go faster)"))
     if not firecrawl_up:
         out.append(("Firecrawl", "not answering at 127.0.0.1:3002: the Sunday Scout will fail without web search"))
@@ -1108,7 +1119,7 @@ def desk_fact(st, name, text, extra=()):
 def report(st):
     before = st.get("blockers")
     import board
-    st["blockers"] = [{"what": w, "fix": f} for w, f in blockers(st["ideas"], budget_left=st["agent_runs"] < MAX_AGENT_RUNS,
+    st["blockers"] = [{"what": w, "fix": f} for w, f in blockers(st["ideas"], budget_left=cap_room(st["agent_runs"], MAX_AGENT_RUNS) > 0,
                                                                   questions=board.open_questions(ROOT), **probes())]
     new = [b for b in st["blockers"] if b not in (before or []) and not b["what"].startswith("question #")]
     for b in new if before is not None else []:
@@ -1117,7 +1128,7 @@ def report(st):
         save_state(st)
         rebuild_page()   # the page's warnings change now, not at its next 10-minute build
     rows = ["# Desk manager", "", f"Updated {pt_now():%Y-%m-%d %H:%M PT} · agent runs today "
-            f"{st['agent_runs']}/{MAX_AGENT_RUNS} · paused: {'yes' if os.path.exists(PAUSE) else 'no'}", "",
+            f"{st['agent_runs']}/{show_cap(MAX_AGENT_RUNS)} · paused: {'yes' if os.path.exists(PAUSE) else 'no'}", "",
             f"Goal: {__import__('desk_agents').GOAL} Reached: "
             f"{'YES, a CANDIDATE waits for you' if any(i['stage'] == 'CANDIDATE' for i in st['ideas'].values()) else 'not yet'}"
             f" (agents and their record: reports/agents.md)", "",
@@ -1282,14 +1293,14 @@ def dispatch(st):
     import services as SV
     served_by = SV.served(st, DA.by_of)
     fair = lambda names: SV.fair_order(names, st["ideas"], served_by, lambda n: DA.by_of(st, n))
-    while free_slots() and st["agent_runs"] < MAX_AGENT_RUNS:
+    while free_slots() and cap_room(st["agent_runs"], MAX_AGENT_RUNS) > 0:
         up = vllm_up() if up is None else up
         if not up:
             break
         room = len(ideas_in_work()) < max_ideas
         act = next_agent_action(st["ideas"], busy_names(), order=fair)
         if act and room:
-            n = min(team_size(), len(free_slots()), MAX_AGENT_RUNS - st["agent_runs"]) if act[0] == "quant" else 1
+            n = min(team_size(), len(free_slots()), cap_room(st["agent_runs"], MAX_AGENT_RUNS)) if act[0] == "quant" else 1
             start_job(st, act[0], act[1], lambda a=act: step(st, *a), n=n)
             started += 1
             continue
@@ -1317,12 +1328,12 @@ def dispatch(st):
         agent = ideas_agent_due(st, today)
         if agent:
             a = DA.roster(ROOT)[agent]
-            copies = min(DA.parallel(a["meta"]), len(free_slots()), MAX_AGENT_RUNS - st["agent_runs"],
+            copies = min(DA.parallel(a["meta"]), len(free_slots()), cap_room(st["agent_runs"], MAX_AGENT_RUNS),
                          int(a["meta"]["runs_per_day"]) - DA.runs_today(st, agent, today))
             start_job(st, "ideas agent", agent, lambda g=agent: run_ideas_batch(st, g, today), n=copies, agent=agent)
             started += 1
             continue
-        if not _slots and idle_scout_due(st, today):
+        if "weekly scout" not in busy_names() and idle_scout_due(st, today):   # a free slot is enough
             start_job(st, "scout", "weekly scout", lambda: run_weekly_scout(st, today))
             started += 1
             continue
@@ -1383,7 +1394,7 @@ def run_early_review(st, q):
     event(st, q["card"], f"early review for {q['from']}: {msg}")
 
 
-MONITOR_PER_DAY = 24   # monitor runs a day (they count in MAX_AGENT_RUNS too)
+MONITOR_PER_DAY = None  # monitor runs a day (None: no cap; an ensemble's next turn waits for its review)
 MONITOR_QUEUE = 5      # reviews waiting at most: older work is not worth a late review
 
 
@@ -1413,7 +1424,7 @@ def monitor_due(st, today):
     import desk_agents as DA
     if "monitor" in {v.get("agent") for v in _slots.values()}:
         return None   # one at a time
-    if DA.runs_today(st, "monitor", today) >= MONITOR_PER_DAY:
+    if cap_room(DA.runs_today(st, "monitor", today), MONITOR_PER_DAY) <= 0:
         return None
     return next((q for q in st.get("monitor_queue", []) if q["name"] not in busy_names()), None)
 
@@ -1533,7 +1544,7 @@ def run_ensemble_turn(st, name, today):
     event(st, f"{name} (ensemble turn {len(s['turns'])})", f"{msg}; new cards: {', '.join(new) or 'none'}")
     if not stopped_by_signal(msg):
         check_ensemble_turn(st, name, len(s["turns"]), old_memory, msg)
-    if len(s["turns"]) >= e["meta"]["total_runs"]:
+    if EN.over(len(s["turns"]), e["meta"]["total_runs"]):
         EN.pause_by_rule(name, f"all {e['meta']['total_runs']} turns used",
                          post=lambda *a: board.safe_post(*a, root=ROOT), root=ROOT)
 
@@ -1544,7 +1555,7 @@ def ideas_agent_due(st, today):
     import desk_agents as DA, ensembles as EN
     if limits_all().get("max_ensembles", 3) and EN.open_names(ROOT):
         return None
-    if st.get("idle_scout_day") == today and st.get("idle_scouts", 0) >= IDLE_SCOUTS_PER_DAY:
+    if st.get("idle_scout_day") == today and cap_room(st.get("idle_scouts", 0), IDLE_SCOUTS_PER_DAY) <= 0:
         return None
     running = {v["agent"] for v in _slots.values() if v["action"] == "ideas agent"}
     return DA.pick_ideas_agent(st, DA.roster(ROOT), today, running)
@@ -1556,9 +1567,9 @@ def idle_scout_due(st, today):
         return False
     if any(i["stage"] in ("new", "coded", "accepted", "practice_pass", "repair") for i in st["ideas"].values()):
         return False
-    if st.get("idle_scout_day") == today and st.get("idle_scouts", 0) >= IDLE_SCOUTS_PER_DAY:
+    if st.get("idle_scout_day") == today and cap_room(st.get("idle_scouts", 0), IDLE_SCOUTS_PER_DAY) <= 0:
         return False
-    return st["agent_runs"] < MAX_AGENT_RUNS and vllm_up()
+    return cap_room(st["agent_runs"], MAX_AGENT_RUNS) > 0 and vllm_up()
 
 
 def verdicts(st):
@@ -1693,7 +1704,7 @@ def director_due(st, today):
         return False
     if not os.path.exists(os.path.join(ROOT, "agents", "director.md")):
         return False
-    return st["agent_runs"] < MAX_AGENT_RUNS and vllm_up()
+    return cap_room(st["agent_runs"], MAX_AGENT_RUNS) > 0 and vllm_up()
 
 
 DIRECTOR_TASK = """Goal of the desk: {goal}
@@ -1730,7 +1741,7 @@ name: <name, = the folder name>
 owner: coordinator
 status: open | proposed | paused | closed
 lead: <an ideas agent in agents/>
-runs_per_day: 1..16
+runs_per_day: 1..48
 total_runs: 1..100
 stop_after_rejects: 1..10
 change: <one line: why, with the scoreboard or study number>
@@ -1783,7 +1794,7 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     mi, mr = limits()
-    log(f"desk manager started (pid {os.getpid()}), tick {TICK}s, max {MAX_AGENT_RUNS} agent runs/day, "
+    log(f"desk manager started (pid {os.getpid()}), tick {TICK}s, max {show_cap(MAX_AGENT_RUNS)} agent runs/day, "
         f"{mi} ideas and {mr} agent runs at once (agents/manager.json)")
     st.pop("current", None)
     st.pop("running", None)   # a crash or kill left these: nothing runs yet

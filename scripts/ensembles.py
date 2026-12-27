@@ -6,7 +6,7 @@
 ensembles/<name>/
     brief.md       YOURS (agents never write it): frontmatter + the brief.
                      name, owner (greg | coordinator), status (proposed | open | paused | closed), lead (an ideas
-                     agent in agents/), runs_per_day (1-16), total_runs (1-100), stop_after_rejects (1-10)
+                     agent in agents/), runs_per_day (1-48), total_runs (1-100), stop_after_rejects (1-10)
     memory.md      what the ensemble learned: its lead may only APPEND (<= 15 lines a turn); private to the ensemble
     notes/         one new note per turn: what it measured and how
     history/       old memory files (a summary replaces memory.md only when it is near its cap)
@@ -32,7 +32,13 @@ MAX_SUMMARY = 8_000
 MAX_MEMORY_LINES = 15
 MAX_CARDS = 2
 PIPELINE = ("new", "coded", "practice_pass", "accepted", "repair")
-BOUNDS = {"runs_per_day": (1, 16), "total_runs": (1, 100), "stop_after_rejects": (1, 10)}
+BOUNDS = {"runs_per_day": (1, 48), "total_runs": (1, 100), "stop_after_rejects": (1, 10)}
+UNCAPPED = ("runs_per_day", "total_runs")   # 'none' in the human's brief: no cap (the resource watch still holds)
+
+
+def over(n, cap):
+    """True when n has reached cap; a cap of None is no cap."""
+    return cap is not None and n >= cap
 MAX_ENSEMBLES = 8            # brief folders in all, the human's included
 COORDINATOR = "coordinator"
 BRIEF_FILE = re.compile(r"^ensembles/([a-z][a-z0-9_]{1,30})/brief\.md$")
@@ -53,6 +59,9 @@ def parse_brief(text, name):
     if meta.get("owner") not in ("greg", "coordinator") and meta.get("owner") != os.environ.get("DESK_HUMAN", "greg"):
         raise ValueError("owner must be the human or coordinator")
     for k, (lo, hi) in BOUNDS.items():
+        if k in UNCAPPED and str(meta.get(k, "")).strip().lower() == "none":
+            meta[k] = None
+            continue
         try:
             v = int(meta.get(k, ""))
         except ValueError:
@@ -74,6 +83,8 @@ def check_coordinator_brief(text, name, root=None, max_open=3):
         return str(e)
     if meta["owner"] != COORDINATOR:
         return f"owner must be {COORDINATOR}"
+    if any(meta[k] is None for k in UNCAPPED):
+        return "runs_per_day and total_runs must be numbers: only the human sets 'none'"
     if not str(meta.get("change", "")).strip():
         return "change: one line, why (which scoreboard or study number)"
     agents = desk_agents.roster(root or ROOT)
@@ -125,7 +136,7 @@ def records_md(ideas, root=None):
         cards = [c for c, i in ideas.items() if i.get("by") == n]
         stages = ", ".join(f"{c} {ideas[c]['stage']}" for c in cards) or "no cards yet"
         rows.append(f"- {n}: owner {m.get('owner', '?')}, status {e['status']}, lead {m.get('lead', '?')}, turns "
-                    f"{len(s.get('turns', []))}/{m.get('total_runs', '?')}, rejects in a row {s.get('rejects_in_row', 0)}; "
+                    f"{len(s.get('turns', []))}/{'no cap' if m.get('total_runs', '?') is None else m.get('total_runs', '?')}, rejects in a row {s.get('rejects_in_row', 0)}; "
                     f"{stages}" + (f"; ERROR {e['error']}" if e["error"] else ""))
     return "\n".join(rows) or "- none yet"
 
@@ -192,7 +203,7 @@ def is_due(name, e, ideas, inbox_ids, today):
     if e["status"] != "open":
         return False
     s, m = e["state"], e["meta"]
-    if turns_today(s, today) >= m["runs_per_day"] or len(s.get("turns", [])) >= m["total_runs"]:
+    if over(turns_today(s, today), m["runs_per_day"]) or over(len(s.get("turns", [])), m["total_runs"]):
         return False
     if any(i > s.get("seen", 0) for i in inbox_ids):
         return True
@@ -227,7 +238,7 @@ def task(name, e, ideas, board_block, datasets, today, root=None, bar=3.0):
     have = sorted(f for f in os.listdir(wdir) if f.endswith(".py")) if os.path.isdir(wdir) else []
     work_list = (f"\n   Already there from your earlier turns: {', '.join('ensembles/' + name + '/work/' + f for f in have)}"
                  if have else "")
-    return f"""ENSEMBLE TURN. You lead the ensemble '{name}'. Turn {len(e['state'].get('turns', [])) + 1} of at most {e['meta']['total_runs']}.
+    return f"""ENSEMBLE TURN. You lead the ensemble '{name}'. Turn {len(e['state'].get('turns', [])) + 1}{'' if e['meta']['total_runs'] is None else f" of at most {e['meta']['total_runs']}"}.
 
 THE BRIEF (written by the human; it is your mission, fixed):
 {e['body']}
@@ -329,7 +340,7 @@ def set_status(name, status, root=None):
     if status == "open":
         s.pop("paused_by", None)
         s["rejects_in_row"] = 0
-        if len(s.get("turns", [])) >= int(parse_brief(text, name)[0]["total_runs"]):
+        if over(len(s.get("turns", [])), parse_brief(text, name)[0]["total_runs"]):
             s["turns_before_reopen"] = s.pop("turns")   # a fresh budget: raise total_runs instead to keep the count
     save_state(name, s, root)
 

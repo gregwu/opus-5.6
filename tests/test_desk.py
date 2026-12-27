@@ -766,6 +766,21 @@ class TestEnsembles(unittest.TestCase):
         e["status"] = "paused"
         self.assertFalse(EN.is_due("ens_a", e, {}, [5], "2026-12-27"))
 
+    def test_no_cap_brief(self):
+        EN, d = self.EN, self.d
+        make_ensemble(d, "ens_n", total="none")
+        p = os.path.join(d, "ensembles", "ens_n", "brief.md")
+        text = open(p).read().replace("runs_per_day: 2", "runs_per_day: none")
+        open(p, "w").write(text)
+        e = EN.all_ensembles(d)["ens_n"]
+        self.assertIsNone(e["error"])
+        self.assertEqual((e["meta"]["runs_per_day"], e["meta"]["total_runs"]), (None, None))
+        e["state"] = {"turns": ["2026-12-26T01:00:00"] * 300, "seen": 0}
+        self.assertTrue(EN.is_due("ens_n", e, {}, [], "2026-12-26"))              # no cap: still due
+        self.assertNotIn("of at most", EN.task("ens_n", e, {}, "", "", "2026-12-26", root=d))
+        coord = text.replace("owner: greg", "owner: coordinator").replace("---\nQUESTION", "change: x\n---\nQUESTION")
+        self.assertIn("only the human", EN.check_coordinator_brief(coord, "ens_n", root=d))
+
     def test_stop_rule_pauses_and_asks(self):
         EN, d = self.EN, self.d
         make_ensemble(d)
@@ -1109,8 +1124,14 @@ class TestEngineIdeas(unittest.TestCase):
                 M.vllm_up = lambda: True
                 self.assertTrue(M.idle_scout_due(st3, today))
                 self.assertFalse(M.idle_scout_due(dict(st3, imports_done=None), today))
-                self.assertFalse(M.idle_scout_due(dict(st3, idle_scout_day=today, idle_scouts=M.IDLE_SCOUTS_PER_DAY), today))
-                self.assertFalse(M.idle_scout_due(dict(st3, agent_runs=M.MAX_AGENT_RUNS), today))
+                self.assertTrue(M.idle_scout_due(dict(st3, idle_scout_day=today, idle_scouts=500, agent_runs=900), today))
+                caps = (M.IDLE_SCOUTS_PER_DAY, M.MAX_AGENT_RUNS)                  # no cap by default; a cap still holds
+                M.IDLE_SCOUTS_PER_DAY, M.MAX_AGENT_RUNS = 8, 96
+                try:
+                    self.assertFalse(M.idle_scout_due(dict(st3, idle_scout_day=today, idle_scouts=8), today))
+                    self.assertFalse(M.idle_scout_due(dict(st3, agent_runs=96), today))
+                finally:
+                    M.IDLE_SCOUTS_PER_DAY, M.MAX_AGENT_RUNS = caps
                 self.assertFalse(M.idle_scout_due(dict(st3, ideas={"q": {"stage": "new"}}), today))
             finally:
                 for k, v in saved.items():
@@ -1212,9 +1233,11 @@ class TestEngineIdeas(unittest.TestCase):
             self.assertFalse(M.director_due(dict(st, director_day="2026-12-26"), "2026-12-26"))   # once a day
             self.assertFalse(M.director_due(dict(st, director_at="2026-12-26T02:00:00+00:00"), "2026-12-27"))  # no new study
             self.assertFalse(M.director_due(dict(st, ideas={"x": {"stage": "CANDIDATE"}}), "2026-12-26"))  # goal reached
-            self.assertFalse(M.director_due(dict(st, agent_runs=M.MAX_AGENT_RUNS), "2026-12-26"))
+            self.assertTrue(M.director_due(dict(st, agent_runs=900), "2026-12-26"))   # no cap
+            M.MAX_AGENT_RUNS = 96
+            self.assertFalse(M.director_due(dict(st, agent_runs=96), "2026-12-26"))
         finally:
-            M.vllm_up = old
+            M.vllm_up, M.MAX_AGENT_RUNS = old, None
 
     def test_agents_scoreboard(self):
         import desk_agents as DA
@@ -1293,11 +1316,26 @@ class TestEngineIdeas(unittest.TestCase):
                 DA.roster = real
             self.assertEqual(started, [("ideas agent", "analyst", 2)])
             M._slots.clear(); started.clear()
+            # an ensemble turn on one slot: the idle Scout takes the other one, and only one Scout runs
+            M.limits = lambda: (3, 2)
+            M.idle_scout_due, real_ideas = (lambda st, t: True), M.ideas_agent_due
+            M.ideas_agent_due = lambda st, t: None                             # paused while an ensemble is open
+            M._slots[0] = {"action": "ensemble turn", "name": "pm", "agent": "pm", "idea": False, "since": "x"}
+            self.assertEqual(M.dispatch({"ideas": {}, "agent_runs": 0, "agent_log": []}), 1)
+            self.assertEqual(started, [("scout", "weekly scout", 1)])
+            M._slots.pop(0); started.clear()
+            self.assertEqual(M.dispatch({"ideas": {}, "agent_runs": 0, "agent_log": []}), 0)   # a Scout runs already
+            M.idle_scout_due, M.limits, M.ideas_agent_due = (lambda st, t: False), (lambda: (3, 3)), real_ideas
+            M._slots.clear(); started.clear()
             # no model or no budget: nothing starts
             M.vllm_up = lambda: False
             self.assertEqual(M.dispatch({"ideas": ideas, "agent_runs": 0}), 0)
             M.vllm_up = lambda: True
-            self.assertEqual(M.dispatch({"ideas": ideas, "agent_runs": M.MAX_AGENT_RUNS}), 0)
+            M.MAX_AGENT_RUNS = 96
+            try:
+                self.assertEqual(M.dispatch({"ideas": ideas, "agent_runs": 96}), 0)
+            finally:
+                M.MAX_AGENT_RUNS = None
         finally:
             (M.start_job, M.vllm_up, M.limits, M.director_due, M.team_size, M.idle_scout_due, M.ensemble_due,
              M.limits_all) = saved
@@ -2519,8 +2557,13 @@ class TestTurnChecks(unittest.TestCase):
                 M._slots[0] = {"action": "monitor", "name": "x", "agent": "monitor", "idea": False}
                 self.assertIsNone(M.monitor_due(st, "2026-12-26"))              # one at a time
                 M._slots.clear()
-                st["agent_log"] = [{"agent": "monitor", "at": "2026-12-26T01:00:00+00:00"}] * M.MONITOR_PER_DAY
-                self.assertIsNone(M.monitor_due(st, "2026-12-26"))              # the daily cap
+                st["agent_log"] = [{"agent": "monitor", "at": "2026-12-26T01:00:00+00:00"}] * 500
+                self.assertEqual(M.monitor_due(st, "2026-12-26")["name"], "ens_a")   # no cap
+                M.MONITOR_PER_DAY = 24
+                try:
+                    self.assertIsNone(M.monitor_due(st, "2026-12-26"))          # a daily cap, when set
+                finally:
+                    M.MONITOR_PER_DAY = None
                 for k in range(M.MONITOR_QUEUE + 2):
                     M.queue_monitor(st, {"kind": "code", "name": f"c{k}", "what": "w"})
                 self.assertEqual(len(st["monitor_queue"]), M.MONITOR_QUEUE)
@@ -2596,6 +2639,8 @@ class TestResourceWatch(unittest.TestCase):
         self.assertIsNone(reason)
         self.assertIn("C (hold", RW.decide(self.s(50, zone=RW.TEMP_HOLD), st)[0])
         self.assertIn("stalls", RW.decide(self.s(50, full=RW.PSI_HOLD + 1), st)[0])
+        self.assertIn("GB disk free", RW.decide(dict(self.s(50), disk_free_gb=RW.DISK_HOLD_GB - 1), st)[0])
+        self.assertIsNone(RW.decide(dict(self.s(50), disk_free_gb=None), st)[0])   # not read: no hold
 
     def test_manager_holds_on_the_file(self):
         import desk_manager as M
