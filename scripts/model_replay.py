@@ -16,7 +16,7 @@ back: no board post, no note, no trial. The sandbox is graded by plain code, the
 The sandbox is today's repo, so both models see the same files only if nothing changes between the two runs: run
 them back to back while the desk is paused.
 
-  pause:    touch logs/MANAGER_PAUSE    (wait until no agent runs: pgrep -f scripts/local_agent.sh)
+  pause:    touch logs/MANAGER_PAUSE    (wait until no agent runs: pgrep -f '^(\S*/)?bash \S*scripts/local_agent\.sh')
   run:      .venv/bin/python scripts/model_replay.py run [--case monitor_t34 ...] [--repeat 2]
   compare:  .venv/bin/python scripts/model_replay.py compare
   resume:   rm logs/MANAGER_PAUSE
@@ -219,13 +219,18 @@ def replay(name, case):
     return out
 
 
+AGENT_PROC = r"^(\S*/)?bash \S*scripts/local_agent\.sh"
+
+
 def desk_idle():
     """None if the desk is paused and no agent runs, else why not."""
     if not os.path.exists(os.path.join(ROOT, "logs", "MANAGER_PAUSE")):
         return "the desk is not paused: touch logs/MANAGER_PAUSE first (the replay must not share vLLM with live work)"
-    r = subprocess.run(["pgrep", "-f", "scripts/local_agent.sh"], capture_output=True, text=True)
+    # Anchored: only a process that IS the script (bash .../scripts/local_agent.sh), not a shell whose command
+    # line merely mentions it.
+    r = subprocess.run(["pgrep", "-f", AGENT_PROC], capture_output=True, text=True)
     if r.stdout.strip():
-        return "an agent run is still going: wait for it (pgrep -f scripts/local_agent.sh)"
+        return "an agent run is still going: wait for it"
     if os.path.exists(os.path.join(ROOT, "logs", "RESOURCE_HOLD")):
         return "the resource watch holds the desk (logs/RESOURCE_HOLD)"
     return None
