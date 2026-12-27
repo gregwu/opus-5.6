@@ -208,6 +208,7 @@ You may rerun a work/ script or use pandas to check a number (the data stops bef
 - to ["{human}"], topic "request": a change to desk CODE or to a brief (only the human makes those): what, where, why,
   with the evidence. Only if needed.
 If everything was fine, post one short note saying what you checked. Each body at most 2000 characters.
+RUN these two commands with your terminal tool (a command only written in your answer posts nothing).
 WRITE the file with Python so every line is valid JSON (never type JSON by hand: quotes and newlines in a body break it):
 python3 - <<'EOF'
 import json

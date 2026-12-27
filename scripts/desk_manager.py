@@ -1428,11 +1428,13 @@ def run_monitor(st, q):
     DA.record_run(st, "monitor", "monitor", ok, name=q["name"], note=msg)
     event(st, q["name"], f"monitor review of {q['what']}: {msg}")
     refused = [r for r in _tl.rejected if r.startswith("board/outbox.jsonl")]
+    if not refused and not any(a.startswith("board/outbox.jsonl") for a in _tl.applied):
+        refused = ["no board/outbox.jsonl was written (commands shown in the answer as text are not run)"]
     if refused and not q.get("retry") and not stopped_by_signal(msg):
         # its post was thrown away: one more try, told why, ahead of newer reviews of the same name
         st["monitor_seq"] = st.get("monitor_seq", 0) + 1
         st.setdefault("monitor_queue", []).insert(0, dict(q, retry=refused, id=st["monitor_seq"]))
-        event(st, q["name"], f"monitor post refused, retrying once: {refused[0][:200]}")
+        event(st, q["name"], f"monitor posted nothing, retrying once: {refused[0][:200]}")
 
 
 def check_ensemble_turn(st, name, turn, old_memory, msg):

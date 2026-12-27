@@ -2418,6 +2418,7 @@ class TestTurnChecks(unittest.TestCase):
         self.assertIn('to ["coder"]', t)
         self.assertIn("json.dumps", t)                                # writes its posts with Python, then checks them
         self.assertIn('print("OK")', t)
+        self.assertIn("RUN these two commands", t)
         self.assertNotIn("POSTED NOTHING", t)
         t = TC.monitor_task({"kind": "code", "name": "c", "what": "code try 1", "retry": ["board/outbox.jsonl line 1: not JSON"]})
         self.assertIn("POSTED NOTHING: the desk refused board/outbox.jsonl line 1: not JSON", t)
@@ -2438,6 +2439,18 @@ class TestTurnChecks(unittest.TestCase):
             self.assertEqual([q["what"] for q in st["monitor_queue"]], ["turn 22", "turn 23"])  # newer turn still queued
             M.run_monitor(st, st["monitor_queue"][0])
             self.assertEqual([q["what"] for q in st["monitor_queue"]], ["turn 23"])   # only one retry
+            def silent(*a, **k):
+                M._tl.applied, M._tl.rejected = [], []
+                return False, "applied nothing"
+            M.run_agent = silent
+            M.run_monitor(st, st["monitor_queue"][0])                          # wrote no outbox at all
+            self.assertIn("no board/outbox.jsonl was written", st["monitor_queue"][0]["retry"][0])
+            def posted(*a, **k):
+                M._tl.applied, M._tl.rejected = ["board/outbox.jsonl: 1 message(s) posted as monitor"], []
+                return True, "applied"
+            M.run_agent = posted
+            M.run_monitor(st, st["monitor_queue"][0])
+            self.assertEqual(st["monitor_queue"], [])                         # a post that went through: no retry
         finally:
             M.run_agent = saved
 
