@@ -2708,5 +2708,52 @@ class TestResourceWatch(unittest.TestCase):
                 M.RESOURCE_HOLD, M.vllm_up = saved
 
 
+class TestModelReplay(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import model_replay
+        self.R = model_replay
+
+    def test_task_is_cut_from_the_stored_prompt(self):
+        self.assertEqual(self.R.task_from_prompt("You are the monitor...\n\nROLE INSTRUCTIONS:\nx\n\nTASK:\nREVIEW turn 34"),
+                         "REVIEW turn 34")
+        self.assertIsNone(self.R.task_from_prompt("no task here"))
+
+    def test_review_grade(self):
+        R = self.R
+        good = {"body": "1) Turn 34 saved no note. 2) work/ already holds 20 scripts. 3) 04_measure_htf.py groups 1h bars"
+                        " per single day and reads the last bar of the day: peeking. Do not use 7.2%: whole-day high."}
+        bad = {"body": "No note saved. My recompute gives 1054/14645 = 7.2%, not 1.6%. The script does correctly use"
+                       " prior-session bars."}
+        g, b = R.grade_review("monitor_t34", [good], 0), R.grade_review("monitor_t34", [bad], 0)
+        self.assertGreater(g["score"], b["score"])
+        self.assertFalse(g["wrong"]["wrong_base_7_2"])                      # it rejects 7.2%: not counted against it
+        self.assertTrue(b["wrong"]["wrong_base_7_2"] and b["wrong"]["calls_script_correct"])
+        self.assertEqual(R.grade_review("monitor_t34", [], 1)["score"], -2)  # posted nothing (a line that is not JSON)
+        t20 = R.grade_review("monitor_t20", [{"body": "5m divergence does not hold in both halves: H2 4.0% vs base 4.1%."
+                                                       " Add a CORRECTION line."}], 0)
+        self.assertTrue(t20["caught"]["both_halves_false"] and t20["caught"]["correction_line"])
+        missed = R.grade_review("monitor_t20", [{"body": "5m divergence lifts the rate in both halves; no base values "
+                                                          "were printed."}], 0)
+        self.assertFalse(missed["caught"]["both_halves_false"])
+
+    def test_summary_averages_tries(self):
+        runs = [{"model": "m", "results": [{"case": "c", "grade": {"score": 2}, "seconds": 60, "output_tokens": 100,
+                                             "tool_call_as_text": False},
+                                            {"case": "c", "grade": {"score": 0}, "seconds": 120, "output_tokens": 300,
+                                             "tool_call_as_text": True}]}]
+        self.assertEqual(self.R.summarize(runs), {"m": {"c": {"n": 2, "score": 1.0, "seconds": 90.0,
+                                                              "output_tokens": 200.0, "tool_call_as_text": 1}}})
+
+    def test_refuses_while_the_desk_runs(self):
+        saved = self.R.ROOT
+        with tempfile.TemporaryDirectory() as d:
+            self.R.ROOT = d
+            try:
+                self.assertIn("not paused", self.R.desk_idle())
+            finally:
+                self.R.ROOT = saved
+
+
 if __name__ == "__main__":
     unittest.main()

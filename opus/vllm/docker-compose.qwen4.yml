@@ -1,0 +1,61 @@
+# Qwen4-35B-A3B (NVIDIA NVFP4) for the desk, on one DGX Spark / GB10. See opus/qwen4.md before using it.
+# Same container name, port and cache as ~/vllm/docker-compose.yml (Qwen3.6), so the desk needs no change:
+# stop that one first, then:  docker compose -f opus/vllm/docker-compose.qwen4.yml -p vllm-qwen4 up -d
+services:
+  qwen-vllm:
+    # A vLLM build with Qwen4 support. The tested DGX Spark recipe pins this tag (vLLM 0.1.dev26393, arm64, CUDA 13.2);
+    # if `docker pull vllm/vllm-openai:latest` has Qwen4 support by now, `latest` works too.
+    image: vllm/vllm-openai:qwen4-arm64-cu132
+    container_name: qwen-vllm
+    restart: "no"
+    ipc: host
+    runtime: nvidia
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - /home/greg/.cache/huggingface:/root/.cache/huggingface
+    environment:
+      HF_HOME: /root/.cache/huggingface
+      HF_HUB_OFFLINE: "1"          # download first (opus/qwen4.md, step 1); the server never fetches
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command:
+      - --model
+      - nvidia/Qwen4-35B-A3B-NVFP4
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      # KV cache: a fixed 8 GiB pool, not a share of memory. With 0.4, Qwen3.6 gets 23.63 GiB = 1,201,152 tokens
+      # (9.16 full contexts), while the desk needs at most 2 x 131,072 = 262,144 (2026-12-27: 9% used with 2 running).
+      # Qwen4's KV size per token is not measured: at start the log must say "Maximum concurrency for 131,072 tokens
+      # per request" of at least 2.0x; if not, raise this (vLLM refuses to start below 1.0x).
+      - --kv-cache-memory-bytes
+      - 8G
+      # Kept only as vLLM's start-up check that this much memory is free (the default 0.9 would fail it here);
+      # with --kv-cache-memory-bytes it no longer sizes the KV cache. Weights are 46.9 GB (Qwen3.6: 22 GB).
+      - --gpu-memory-utilization
+      - "0.55"
+      - --max-model-len
+      - "131072"
+      - --max-num-seqs
+      - "2"
+      # KV cache stays in the model's own precision, so the replay compares models, not KV formats.
+      # If 8G is not enough for 2.0x, --kv-cache-dtype fp8 halves the cache (NVFP4 KV fails on GB10).
+      - --enable-prefix-caching
+      - --enable-auto-tool-choice
+      - --tool-call-parser
+      - qwen4
+      - --reasoning-parser
+      - qwen4
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/v1/models || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 600s
