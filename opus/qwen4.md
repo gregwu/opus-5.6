@@ -11,6 +11,7 @@ twice the memory. These steps measure it on the desk's own work before anything 
 | `--gpu-memory-utilization` | 0.4 (49 GB) | 0.55 (start-up check only) |
 | KV cache | 23.63 GiB from the 0.4 share: 1,201,152 tokens, 9.16 full contexts | fixed `--kv-cache-memory-bytes 8G`, model precision |
 | Parsers | `qwen3_xml` / `qwen3` | `qwen4` / `qwen4` |
+| Tokenizer | the model's own | the repo's own code, so `--trust-remote-code` (reviewed: no network, shell or eval) |
 | Free memory, desk idle | ~53 GB | ~40–45 GB (estimate: weights +25 GB, KV −15 GB) |
 
 The desk side needs no change: `scripts/local_agent.sh` reads the served model's name and context length from vLLM,
@@ -55,6 +56,7 @@ docker logs qwen-vllm 2>&1 | grep -E "Available KV|KV cache size|Maximum concurr
 #   Below 2.0x (or vLLM refuses to start): in opus/vllm/docker-compose.qwen4.yml raise 8G to 12G, or add
 #   --kv-cache-dtype fp8, then `docker compose ... down` and `up -d` again. Far above 2.0x: 8G can go lower.
 curl -s http://127.0.0.1:8000/v1/models     # nvidia/Qwen4-35B-A3B-NVFP4
+#   Before the replay, send one chat with a tool and check the answer has "tool_calls", not the call written as text.
 free -g                                     # "available" should stay above ~30 GB
 
 # 4. The same replay on Qwen4, then the side-by-side table

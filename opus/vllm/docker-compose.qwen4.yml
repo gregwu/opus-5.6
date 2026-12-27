@@ -41,6 +41,12 @@ services:
       # with --kv-cache-memory-bytes it no longer sizes the KV cache. Weights are 46.9 GB (Qwen3.6: 22 GB).
       - --gpu-memory-utilization
       - "0.55"
+      # The repo's tokenizer and multimodal processor are its own Python code (tokenization_qwen4.py,
+      # processing_qwen4.py, encoding_qwen4.py); the image's transformers has neither, and vLLM refuses to start
+      # without this flag (tokenizer-compat/ alone did not help: the processor still needs the code). Reviewed
+      # 2026-12-27 (snapshot 00b1f612): no network, shell, eval or pickle; the vocabulary loads from the local
+      # tiktoken.model; the only file write is save_vocabulary, which serving never calls.
+      - --trust-remote-code
       - --max-model-len
       - "131072"
       - --max-num-seqs
