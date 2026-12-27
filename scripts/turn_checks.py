@@ -217,6 +217,17 @@ def code_findings(name, try_no, log_text):
     return " ".join(parts)
 
 
+MONITOR_TURNS = 12   # the monitor's tool calls (MAX_TURNS)
+# Models that need more: Qwen4 spent all 12 investigating and never wrote its outbox (replay 2026-12-27, monitor_t34).
+MONITOR_TURNS_BY_MODEL = (("qwen4", 20),)
+
+
+def monitor_turns(model):
+    """MAX_TURNS for the monitor on the served model (its name as vLLM gives it; None: the default)."""
+    m = (model or "").lower()
+    return next((n for key, n in MONITOR_TURNS_BY_MODEL if key in m), MONITOR_TURNS)
+
+
 def monitor_task(item, human="greg"):
     """The monitor agent's task for one queued review (item: see desk_manager.queue_monitor). Pure."""
     name, kind = item["name"], item["kind"]

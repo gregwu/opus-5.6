@@ -2755,6 +2755,18 @@ class TestModelReplay(unittest.TestCase):
                 self.R.ROOT = saved
 
 
+    def test_monitor_turns_by_model(self):
+        import turn_checks as TC
+        self.assertEqual(TC.monitor_turns("nvidia/Qwen4-35B-A3B-NVFP4"), 20)
+        self.assertEqual(TC.monitor_turns("nvidia/Qwen3.6-35B-A3B-NVFP4"), 12)
+        self.assertEqual(TC.monitor_turns(None), 12)
+
+    def test_summary_keeps_step_limits_apart(self):
+        r = lambda mt, score: {"case": "monitor_t34", "grade": {"score": score}, "seconds": 60, **({"max_turns": mt} if mt else {})}
+        s = self.R.summarize([{"model": "m", "results": [r(None, 2), r(20, 1), r(20, 3)]}])["m"]
+        self.assertEqual(sorted(s), ["monitor_t34, 12 steps", "monitor_t34, 20 steps"])   # no max_turns: the case's own 12
+        self.assertEqual((s["monitor_t34, 20 steps"]["n"], s["monitor_t34, 20 steps"]["score"]), (2, 2.0))
+
 class TestStatusMachine(unittest.TestCase):
     """The status page's Machine section: the resource watch's report, from its samples."""
 

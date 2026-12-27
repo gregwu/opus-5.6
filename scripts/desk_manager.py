@@ -1429,13 +1429,23 @@ def monitor_due(st, today):
     return next((q for q in st.get("monitor_queue", []) if q["name"] not in busy_names()), None)
 
 
+def served_model():
+    """The model vLLM serves now (its id), or None when it does not answer."""
+    try:
+        with urllib.request.urlopen(f"{VLLM}/models", timeout=10) as r:
+            return json.loads(r.read().decode())["data"][0]["id"]
+    except Exception:
+        return None
+
+
 def run_monitor(st, q):
     """The monitor agent reads one turn or code try and posts corrections on the board (allowlist role 'review')."""
     import board, desk_agents as DA, turn_checks as TC
     st["agent_runs"] += 1
     st["monitor_queue"] = [x for x in st.get("monitor_queue", []) if x["id"] != q["id"]]
     ok, msg = run_agent("monitor", TC.monitor_task(q, board.HUMAN), q["name"],
-                        {"MAX_TURNS": "12", "LOCAL_AGENT_TOOLS": "terminal,file"}, allow_role="review", agent="monitor")
+                        {"MAX_TURNS": str(TC.monitor_turns(served_model())), "LOCAL_AGENT_TOOLS": "terminal,file"},
+                        allow_role="review", agent="monitor")
     DA.record_run(st, "monitor", "monitor", ok, name=q["name"], note=msg)
     event(st, q["name"], f"monitor review of {q['what']}: {msg}")
     refused = [r for r in _tl.rejected if r.startswith("board/outbox.jsonl")]

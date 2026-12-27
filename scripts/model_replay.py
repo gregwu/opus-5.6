@@ -193,8 +193,12 @@ def replay(name, case):
     task = freeze(name, case)
     os.makedirs(HOME, exist_ok=True)
     sbfile = os.path.join(HOME, "sandbox_path")
+    import turn_checks as TC
+    case_env = dict(case["env"])
+    if case["role"] == "monitor":   # the same step limit the desk gives the monitor on this model
+        case_env["MAX_TURNS"] = str(TC.monitor_turns(served_model()))
     env = dict(os.environ, HERMES_HOME=HOME, LOCAL_AGENT_SANDBOX_FILE=sbfile, LOCAL_AGENT_DATA_BEFORE=EXAM,
-               PATH=os.path.expanduser("~/.local/bin") + ":/usr/local/bin:/usr/bin:/bin", **case["env"])
+               PATH=os.path.expanduser("~/.local/bin") + ":/usr/local/bin:/usr/bin:/bin", **case_env)
     env.pop("DATABASE_URL", None)
     env.pop("LOCAL_AGENT_WEB", None)
     start = time.time()
@@ -206,7 +210,7 @@ def replay(name, case):
         code = "timeout"
     secs = round(time.time() - start)
     sandbox = open(sbfile).read().strip() if os.path.exists(sbfile) else ""
-    out = {"case": name, "exit": code, "seconds": secs, **session_stats(start)}
+    out = {"case": name, "exit": code, "seconds": secs, "max_turns": int(case_env["MAX_TURNS"]), **session_stats(start)}
     if sandbox and os.path.isdir(sandbox):
         if name.startswith("monitor"):
             out["grade"] = grade_review(name, *outbox(sandbox))
@@ -264,8 +268,11 @@ def summarize(runs):
     out = {}
     for run in runs:
         for r in run["results"]:
-            d = out.setdefault(run["model"], {}).setdefault(r["case"], {"n": 0, "score": 0, "seconds": 0,
-                                                                         "output_tokens": 0, "tool_call_as_text": 0})
+            # Runs with another step limit are another condition: grouped apart ("monitor_t34, 20 steps").
+            mt = r.get("max_turns") or (CASES.get(r["case"]) or {}).get("env", {}).get("MAX_TURNS")
+            key = f"{r['case']}, {mt} steps" if mt else r["case"]
+            d = out.setdefault(run["model"], {}).setdefault(key, {"n": 0, "score": 0, "seconds": 0,
+                                                                   "output_tokens": 0, "tool_call_as_text": 0})
             d["n"] += 1
             d["score"] += r["grade"].get("score") or 0
             d["seconds"] += r.get("seconds") or 0
