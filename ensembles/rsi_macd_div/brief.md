@@ -10,8 +10,8 @@ focus: yes
 ---
 QUESTION (greg, 2026-12-28): can a DOUBLE RSI rule or a MACD DIVERGENCE rule, as rustish defines them, be traded on the
 desk's minute data after 0.2% round-trip costs? Keep working on these two families until one passes the desk's bar
-(below) or the human stops you. The desk works on nothing else meanwhile (focus), so every card you write is the
-desk's next trial: each one raises the luck bar, so measure first and card only what held in BOTH halves.
+(below) or the human stops you. The desk works on nothing else meanwhile but premarket_movers, the same family
+(focus), so every card you write is the desk's next trial: each one raises the luck bar, so measure first and card only what held in BOTH halves.
 
 THE TWO FAMILIES (rustish, read-only: /rustish paths below are the human's code, restated here so you need not read it):
 1. DOUBLE RSI (rustish double_rsi.rs, strategies/double_rsi.json): long only. Buy when RSI(fast) crosses OVER

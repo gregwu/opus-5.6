@@ -969,7 +969,7 @@ class TestEngineIdeas(unittest.TestCase):
         # the real desk's state must not leak in: a focus ensemble or the pause file in the working tree
         from unittest import mock
         import desk_manager as M
-        for p in (mock.patch.object(M, "focus", lambda: None),
+        for p in (mock.patch.object(M, "focus", lambda: []),
                   mock.patch.object(M, "PAUSE", os.path.join(tempfile.gettempdir(), "no-such-desk-pause"))):
             p.start()
             self.addCleanup(p.stop)
@@ -2059,9 +2059,11 @@ class TestFocusAndOffData(unittest.TestCase):
         from unittest import mock
         import desk_manager as M
         with tempfile.TemporaryDirectory() as d, mock.patch.object(M, "ROOT", d):
-            self.assertIsNone(M.focus())
+            self.assertEqual(M.focus(), [])
             self.root(d)
-            self.assertEqual(M.focus(), "hunt")
+            self.assertEqual(M.focus(), ["hunt"])
+            self.root(d, "also")                                             # a family: several briefs
+            self.assertEqual(M.focus(), ["also", "hunt"])
             self.assertFalse(M.director_due({"study": {"at": "2099"}, "ideas": {}}, "2026-12-28"))
             self.assertFalse(M.idle_scout_due({"imports_done": "2026-12-28", "ideas": {}}, "2026-12-28"))
 

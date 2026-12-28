@@ -1534,7 +1534,7 @@ def ensemble_due(st, today):
     names = EN.open_names(ROOT, limit=cap) if cap else []
     f = focus()
     if f:
-        names = [f]
+        names = [n for n in names if n in f]
     held = {q["name"] for q in st.get("monitor_queue", []) if q["kind"] == "ensemble"}
     due = [n for n in names if n not in busy_names() and n not in held   # its last turn is read first
            and EN.is_due(n, ens[n], st["ideas"], [m["id"] for m in board.inbox(n, 50, msgs=msgs)], today)]
@@ -1731,16 +1731,14 @@ def write_scoreboard(st):
 
 
 def focus():
-    """The ensemble the human told the desk to work on alone (its brief: focus: yes, owner the human, status open), or
-    None. While it is set, no Director, Scout, ideas agent or rustish import starts: only the focus ensemble's turns
-    and the pipeline work on its cards (coder, Skeptic, Monitor). Every other card would be one more trial on the
-    luck bar the focus ensemble has to clear (greg, 2026-12-28)."""
+    """The ensembles the human told the desk to work on alone (each brief: focus: yes, owner the human, status open),
+    sorted; empty when none. While any is set, no Director, Scout, ideas agent or rustish import starts: only the focus
+    ensembles' turns and the pipeline work on their cards (coder, Skeptic, Monitor). Every other card would be one more
+    trial on the luck bar they have to clear (greg, 2026-12-28: Double RSI / MACD divergence, premarket_movers too)."""
     import ensembles as EN
-    for n, e in EN.all_ensembles(ROOT).items():
-        m = e.get("meta") or {}
-        if e.get("status") == "open" and str(m.get("focus", "")).lower() == "yes" and m.get("owner") != EN.COORDINATOR:
-            return n
-    return None
+    return [n for n, e in sorted(EN.all_ensembles(ROOT).items())
+            if e.get("status") == "open" and str((e.get("meta") or {}).get("focus", "")).lower() == "yes"
+            and (e.get("meta") or {}).get("owner") != EN.COORDINATOR]
 
 
 def director_due(st, today):
