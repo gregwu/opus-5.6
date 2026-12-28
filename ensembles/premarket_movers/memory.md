@@ -34,3 +34,26 @@
 - LESSON: every oversold/mean-reversion reading (RSI levels, %B, divergence) predicts bigger first-hour
   HIGHs but not positive open->exit returns, and lifts shrink in H2 (base already 4.1%). Do not card.
 - Remaining unmeasured: step 7 VWAP features (07_measure_vwap.py exists, results not in memory).
+## Step 6 done (turn 40): EMA(50) distance 1h/4h, volume spike, yesterday's RVOL — work/06_measure_step6_clean.py
+- Label re-verified: 426/14,428 = 2.95%; H1 base 1.98% (n=7,876), H2 base 4.12% (n=6,552).
+- OLD work/06_measure_step6.py was broken (yesterday = calendar date-1; needed a dropped CSV). Clean rewrite fixes rvol via daily-bar row shift.
+- STRONGEST both-halves lifts on this desk (+5%-high predictors, n>=100 each half):
+  de_1h<-8%: H1 23.3% (n=150), H2 25.0% (n=112) — 12x/6x base.
+  de_4h<-12%: H1 16.9% (n=296), H2 18.4% (n=141).
+  rvol 2-3x: H1 10.5% (n=191), H2 12.8% (n=133). rvol 1.2-2x: H1 2.5% (n=1339), H2 8.3% (n=1171).
+  (de_1h is U-shaped: >4% also lifts, H1 4.3%/H2 11.0% — extreme-move proxy, not direction.)
+- Volume spike 1h/4h: NO SIGNAL (buckets n<=56, 0 gappers in H2 for 2-4x). Combos with volume spike: all n<10, dead.
+- rvol<0.8x below base both halves (quiet yesterday -> quiet day).
+- NEXT (step 8): tradable test of the STRONGER cuts de_1h<-8% / de_4h<-12% / rvol 2-3x —
+  buy 06:30 PT open, sell first close >=+5% else 07:30 PT, 0.2% rt, t>3 each half n>=100.
+  Step 8's earlier de_1h<-4 test gave NEGATIVE mean returns; the stronger cuts are untested.
+## Step 7 results were measured (turn 41, note 2026-12-28-6.md) but never entered memory: VWAP features ALL FAIL as tradable.
+- pm_vwap_dist and prior_vwap_dist and vwap_dist_from_low: U-SHAPED (both tails lift, middle dead) = extreme-move proxies.
+  Only n>=100-each-half lifts: prior_vwap_dist <-3% (H1 11.2%/H2 15.9%) and >3% (4.3%/12.3%). pm_vwap_reclaim below base both halves. NO CARD.
+## Step 8 done (turn 42): tradable test of strongest step-6 cuts, lookahead-free (work/08c_tradable_step6_clean.py)
+- Features recomputed from bars complete before 06:30 PT only (old 08_tradable.py had same-day EMA lookahead; label now canonical: 426 gappers exact).
+- ALL 6 rules FAIL: de_1h<-8 H1 t=-1.07/H2 t=-0.93; de_4h<-12 t=-1.15/-1.57; rvol 2-3x H1 t=-0.44/H2 t=+1.11;
+  rvol>=2 t=-0.28/+0.36; de_1h<-8 and de_4h<-12 combo t=-0.69/-0.91; de_1h<-8 and prev_ret<-5 combo t=-1.33/-1.19. Mean returns NEGATIVE for all EMA cuts.
+- STEP 8 COMPLETE: no rule from steps 1-8 clears t>3 each half n>=100. NO CARD. 7 feature families measured, none tradable.
+- Standing conclusion: pre-market state predicts WHICH days have big first-hour HIGHs (volatility clustering), NOT direction from the open.
+- needs new data: pre-market gappers from rustish's minute cache (forced-flow mechanisms untestable on this 20-ticker universe).

@@ -1,275 +1,211 @@
-"""
-07_measure_vwap.py - Step 7: VWAP features.
-- Pre-market VWAP distance from 04:00 ET
-- VWAP reclaim  
-- Prior-session VWAP (09:30-16:00 ET of previous day)
-- 20-session low-anchored VWAP
-Both halves, both group.
+"""07_measure_vwap.py (CLEAN rewrite v2, turn 38) - Step 7: VWAP features as of 06:30 PT.
+
+Vectorized: per-date aggregates computed once with groupby, no repeated DataFrame scans.
+Canonical label (same as work/04_measure_htf.py): NY date, open = 09:30 ET, first hour
+09:30-10:30 ET, is_gapper = (fh_high - open)/open >= 5%.
+
+Features (known at or before 06:30 PT = 09:30 ET):
+1. pm_vwap_dist: last PM price (04:00-09:30 ET) / PM VWAP - 1, %; pm_volume = shares behind it.
+2. pm_vwap_reclaim: price below PM VWAP earlier in PM, last PM close above it (early = PM bars
+   before the last 60).
+3. prior_vwap_dist: last PM price / prior-session RTH VWAP (09:30-16:00 ET prior NY date) - 1, %.
+4. vwap_dist_from_low: last PM price / VWAP anchored at the lowest RTH low of the last 20 NY
+   dates (RTH bars of those dates + today's PM bars) - 1, %.
 """
 import sys
 sys.path.insert(0, "/workspace")
-import pandas as pd
+import os
+import warnings
 import numpy as np
-import os, warnings
+import pandas as pd
 warnings.filterwarnings("ignore")
 
 DATA_DIR = "/workspace/data/minute_sip"
 TICKERS = ["AAPL","AMD","AMZN","AVGO","GOOG","GOOGL","INTC","IWM","LITE","META",
            "MRVL","MSFT","MU","NVDA","QQQ","SNDK","SOXL","SPCX","SPY","TSLA"]
+HIGH_VOL = ["AMD","MU","NVDA","MRVL","TSLA","INTC","SNDK","LITE"]
 
 def grp(t):
     if t == "SOXL": return "SOXL"
-    if t in ["AMD","MU","NVDA","MRVL","TSLA","INTC","SNDK","LITE"]: return "HighVol"
+    if t in HIGH_VOL: return "HighVol"
     return "MegaCap"
 
-# Load gapper days
-gdf = pd.read_csv("ensembles/premarket_movers/work/gapper_days.csv")
-gdf["date"] = pd.to_datetime(gdf["date"]).dt.tz_localize(None)
-
-records = []
-
-for t in TICKERS:
-    path = f"{DATA_DIR}/{t}_1m.csv"
+results = []
+for ticker in TICKERS:
+    path = f"{DATA_DIR}/{ticker}_1m.csv"
     if not os.path.exists(path):
         continue
-    df = pd.read_csv(path, parse_dates=["timestamp"]).set_index("timestamp").sort_index()
-    g = grp(t)
-    
-    # Compute all metadata once per ticker
-    pt_dt_idx = pd.DatetimeIndex(df.index).tz_localize("UTC").tz_convert("America/Los_Angeles")
-    pt_dates_arr = np.array(pt_dt_idx.date)
-    pt_mins_arr = np.array(pt_dt_idx.hour * 60 + pt_dt_idx.minute)
-    et_dt_idx = pd.DatetimeIndex(df.index).tz_localize("UTC").tz_convert("America/New_York")
-    et_dates_arr = np.array(et_dt_idx.date)
-    et_mins_arr = np.array(et_dt_idx.hour * 60 + et_dt_idx.minute)
-    
-    # Assign metadata to df columns
-    df["pt_date"] = pt_dates_arr
-    df["pt_min"] = pt_mins_arr
-    df["_et_mins"] = et_mins_arr
-    
-    # Group by Pacific date
-    groups = df.groupby("pt_date")
-    date_list = []
-    for pd_name, day_df in groups:
-        date_list.append((pd_name, day_df.copy()))
-    
-    date_list.sort(key=lambda x: x[0])
-    
-    for i, (pt_date, day_df) in enumerate(date_list):
-        if len(day_df) < 20:
+    df = pd.read_csv(path, parse_dates=["timestamp"],
+                     usecols=["timestamp","open","high","low","close","volume"])
+    df = df.sort_values("timestamp").reset_index(drop=True)  # explicit reset; sort_index does nothing (RangeIndex)
+    ny = pd.DatetimeIndex(df["timestamp"]).tz_localize("UTC").tz_convert("America/New_York")
+    et_m = (ny.hour * 60 + ny.minute).values
+    keep = (et_m >= 240) & (et_m < 960)
+    df = df[keep]
+    ny = ny[keep]; et_m = et_m[keep]
+    df["_date"] = ny.date
+    df["_et"] = et_m
+    df["_tpv"] = (df["high"] + df["low"] + df["close"]) / 3.0 * df["volume"]
+
+    g = df.groupby("_date")
+    def safe_first(x):
+        m = x["_et"] == 570
+        return x.loc[m, "open"].iloc[0] if m.any() else np.nan
+    def safe_max(x):
+        m = (x["_et"] >= 570) & (x["_et"] < 630)
+        return x.loc[m, "high"].max() if m.any() else np.nan
+    def rth_sum(x, col):
+        m = (x["_et"] >= 570) & (x["_et"] < 960)
+        return x.loc[m, col].sum()
+    def rth_min(x):
+        m = (x["_et"] >= 570) & (x["_et"] < 960)
+        return x.loc[m, "low"].min() if m.any() else np.nan
+    def pm_sum(x, col):
+        m = x["_et"] < 570
+        return x.loc[m, col].sum() if m.any() else 0.0
+    agg = g.apply(lambda x: pd.Series({
+        "open": safe_first(x), "fh_high": safe_max(x),
+        "rth_pv": rth_sum(x, "_tpv"), "rth_v": rth_sum(x, "volume"),
+        "rth_minlow": rth_min(x),
+        "pm_pv": pm_sum(x, "_tpv"), "pm_v": pm_sum(x, "volume"),
+    }))
+    agg = agg.reset_index()
+    # last PM close and reclaim flag per date (computed on boolean-masked frames to avoid
+    # apply-on-subset quirks; groupby index is the NY date, same for agg and pmf)
+    et = df["_et"]
+    pm_mask = et < 570
+    pm_df = df[pm_mask]
+    pmg = pm_df.groupby("_date")
+    last_pm_close = pmg["close"].last()
+    reclaim_vals = {}
+    for dname, x in pmg:
+        if len(x) < 60:
+            reclaim_vals[dname] = 0
             continue
-        
-        dt = pd.Timestamp(pt_date)
-        try:
-            row = gdf[(gdf["ticker"]==t) & (gdf["date"].dt.normalize()==pd.Timestamp(str(dt.date())))]
-            is_gapper = int(row["is_gapper"].iloc[0]) if len(row) > 0 else 0
-        except:
-            is_gapper = 0
-        
-        half = "half1" if dt < pd.Timestamp("2025-07-01") else "half2"
-        
-        # PM bars: 04:00 ET (240) to 09:30 ET (570)
-        pm_mask = (day_df["_et_mins"] >= 240) & (day_df["_et_mins"] < 570)
-        pm_bars = day_df[pm_mask]
-        
-        pm_vwap_dist = np.nan
-        pm_vwap_reclaim = 0
-        pm_volume = 0
-        
-        if len(pm_bars) > 0:
-            tp = (pm_bars["high"] + pm_bars["low"] + pm_bars["close"]) / 3
-            cum_tp_vol = (tp * pm_bars["volume"]).cumsum()
-            cum_vol = pm_bars["volume"].cumsum()
-            
-            last_vwap = cum_tp_vol.iloc[-1] / cum_vol.iloc[-1] if cum_vol.iloc[-1] > 0 else np.nan
-            last_price = pm_bars["close"].iloc[-1]
-            pm_volume = pm_bars["volume"].sum()
-            
-            if last_vwap > 0:
-                pm_vwap_dist = (last_price / last_vwap - 1) * 100
-            
-            # VWAP reclaim
-            if len(pm_bars) >= 60:
-                early_pm = pm_bars.iloc[:-60]
-                late_pm = pm_bars.iloc[-60:]
-                
-                if len(early_pm) > 0:
-                    early_tp = (early_pm["high"] + early_pm["low"] + early_pm["close"]) / 3
-                    early_tp_vol = (early_tp * early_pm["volume"]).cumsum()
-                    early_vol = early_pm["volume"].cumsum()
-                    if early_vol.iloc[-1] > 0:
-                        early_vwap = early_tp_vol.iloc[-1] / early_vol.iloc[-1]
-                        late_close = late_pm["close"].iloc[-1]
-                        late_open = late_pm["open"].iloc[0]
-                        below_early = (early_pm["close"].values < early_vwap).any()
-                        late_above = late_close > early_vwap and late_open < early_vwap
-                        pm_vwap_reclaim = int(below_early and late_above)
-        
-        # Prior-session VWAP
+        early = x.iloc[:-60]
+        ev = early["_tpv"].sum(); ecv = early["volume"].sum()
+        if ecv <= 0:
+            reclaim_vals[dname] = 0
+            continue
+        early_vwap = ev / ecv
+        reclaim_vals[dname] = int(((early["close"] < early_vwap).any()) and x["close"].iloc[-1] > early_vwap)
+    reclaim = pd.Series(reclaim_vals)
+    pmf = pd.DataFrame({"last_pm_close": last_pm_close, "reclaim": reclaim}).reset_index()
+    pmf.columns = ["_date", "last_pm_close", "reclaim"]
+    agg = agg.merge(pmf, on="_date", how="left")
+    agg = agg[(agg["open"].notna()) & (agg["fh_high"].notna()) & (agg["open"] > 0)]
+    agg["is_gapper"] = ((agg["fh_high"] - agg["open"]) / agg["open"] >= 0.05).astype(int)
+
+    # prior-session RTH VWAP (shift by one date row)
+    agg["prior_rth_pv"] = agg["rth_pv"].shift(1)
+    agg["prior_rth_v"] = agg["rth_v"].shift(1)
+    # 20-session low-anchored VWAP: lowest RTH low of the last 20 dates, then cumulative
+    # RTH pv/v from that date through yesterday + today's PM pv/v. Explicit loop (no
+    # rolling.apply idxmin, which is fragile when the frame index is dates).
+    minlows = agg["rth_minlow"].values  # NaN where no RTH bars that date
+    n = len(agg)
+    aprime = np.full(n, -1)
+    for i in range(n):
+        lo = max(0, i - 19)
+        w = minlows[lo:i + 1]
+        ww = w[~np.isnan(w)]
+        if len(ww) > 0:
+            aprime[i] = lo + int(np.argmin(np.where(np.isnan(w), np.inf, w)))
+    cum_rth_pv = agg["rth_pv"].fillna(0).cumsum()
+    cum_rth_v = agg["rth_v"].fillna(0).cumsum()
+    la_pv = np.full(n, np.nan); la_v = np.full(n, np.nan)
+    for i in range(n):
+        if i < 20:
+            continue
+        ap = aprime[i]
+        if ap < 0:
+            continue
+        # RTH pv/v from anchor date through yesterday = cum(i-1) - cum(ap-1)
+        la_pv[i] = (cum_rth_pv.iloc[i-1] - (cum_rth_pv.iloc[ap-1] if ap > 0 else 0.0))
+        la_v[i] = (cum_rth_v.iloc[i-1] - (cum_rth_v.iloc[ap-1] if ap > 0 else 0.0))
+        # add today's PM
+        la_pv[i] += agg["pm_pv"].iloc[i] if not pd.isna(agg["pm_pv"].iloc[i]) else 0.0
+        la_v[i] += agg["pm_v"].iloc[i] if not pd.isna(agg["pm_v"].iloc[i]) else 0.0
+    agg["la_vwap"] = np.where(la_v > 0, la_pv / la_v, np.nan)
+
+    for _, row in agg.iterrows():
+        ny_dt = pd.Timestamp(row["_date"])  # iterrows yields RangeIndex after merge, not the date
+        if ny_dt >= pd.Timestamp("2026-11-01"):
+            continue
+        if pd.isna(row["is_gapper"]):  # no bar complete before the 06:30 PT cutoff -> no label
+            continue
+        half = "half1" if ny_dt < pd.Timestamp("2025-07-01") else "half2"
+        lpc = row["last_pm_close"]
+        pm_vwap_dist = (lpc / (row["pm_pv"] / row["pm_v"]) - 1) * 100 if (row["pm_v"] > 0 and not pd.isna(lpc)) else np.nan
         prior_vwap_dist = np.nan
-        if i > 0:
-            prev_date, prev_day_df = date_list[i-1]
-            prev_rth_mask = (prev_day_df["_et_mins"] >= 570) & (prev_day_df["_et_mins"] < 960)
-            prev_rth = prev_day_df[prev_rth_mask]
-            
-            if len(prev_rth) > 0:
-                tp = (prev_rth["high"] + prev_rth["low"] + prev_rth["close"]) / 3
-                cum_tp_vol = (tp * prev_rth["volume"]).cumsum()
-                cum_vol = prev_rth["volume"].cumsum()
-                
-                if cum_vol.iloc[-1] > 0:
-                    prior_vwap_val = cum_tp_vol.iloc[-1] / cum_vol.iloc[-1]
-                    rth_mask = (day_df["_et_mins"] >= 570) & (day_df["_et_mins"] < 960)
-                    rth_bars = day_df[rth_mask]
-                    if len(rth_bars) > 0:
-                        open_price = rth_bars["open"].iloc[0]
-                        if prior_vwap_val > 0:
-                            prior_vwap_dist = (open_price / prior_vwap_val - 1) * 100
-        
-        # 20-session low-anchored VWAP
+        if not pd.isna(row["prior_rth_v"]) and row["prior_rth_v"] > 0 and not pd.isna(lpc):
+            prior_vwap_dist = (lpc / (row["prior_rth_pv"] / row["prior_rth_v"]) - 1) * 100
         vwap_dist_from_low = np.nan
-        if i >= 20:
-            # Find the lowest low in the previous 20 sessions
-            min_low = float('inf')
-            anchor_idx = -1
-            for j in range(i - 20, i):
-                _, prev_day_df = date_list[j]
-                prev_rth_mask = (prev_day_df["_et_mins"] >= 570) & (prev_day_df["_et_mins"] < 960)
-                prev_rth = prev_day_df[prev_rth_mask]
-                if len(prev_rth) > 0:
-                    low_val = prev_rth["low"].min()
-                    if low_val < min_low:
-                        min_low = low_val
-                        anchor_idx = j
-            
-            if anchor_idx >= 0:
-                all_tp_vol = 0.0
-                all_vol = 0
-                
-                # Anchor day RTH
-                _, anchor_day = date_list[anchor_idx]
-                anchor_rth_mask = (anchor_day["_et_mins"] >= 570) & (anchor_day["_et_mins"] < 960)
-                anchor_rth = anchor_day[anchor_rth_mask]
-                if len(anchor_rth) > 0:
-                    tp = (anchor_rth["high"] + anchor_rth["low"] + anchor_rth["close"]) / 3
-                    all_tp_vol += (tp * anchor_rth["volume"]).sum()
-                    all_vol += anchor_rth["volume"].sum()
-                
-                # Sessions between anchor and today
-                for j in range(anchor_idx + 1, i):
-                    _, prev_day_df = date_list[j]
-                    prev_rth_mask = (prev_day_df["_et_mins"] >= 570) & (prev_day_df["_et_mins"] < 960)
-                    prev_rth = prev_day_df[prev_rth_mask]
-                    if len(prev_rth) > 0:
-                        tp = (prev_rth["high"] + prev_rth["low"] + prev_rth["close"]) / 3
-                        all_tp_vol += (tp * prev_rth["volume"]).sum()
-                        all_vol += prev_rth["volume"].sum()
-                
-                # Today's PM bars
-                if len(pm_bars) > 0:
-                    tp = (pm_bars["high"] + pm_bars["low"] + pm_bars["close"]) / 3
-                    all_tp_vol += (tp * pm_bars["volume"]).sum()
-                    all_vol += pm_bars["volume"].sum()
-                
-                if all_vol > 0:
-                    low_anchor_vwap = all_tp_vol / all_vol
-                    # Distance from low-anchor VWAP using prior day close
-                    if i > 0:
-                        _, prev_day_df = date_list[i-1]
-                        prev_rth_mask = (prev_day_df["_et_mins"] >= 570) & (prev_day_df["_et_mins"] < 960)
-                        prev_rth = prev_day_df[prev_rth_mask]
-                        if len(prev_rth) > 0:
-                            prior_close = prev_rth["close"].iloc[-1]
-                            if low_anchor_vwap > 0:
-                                vwap_dist_from_low = (prior_close / low_anchor_vwap - 1) * 100
-        
-        records.append({
-            "ticker": t, "group": g, "date": str(dt.date()),
+        if not pd.isna(row["la_vwap"]) and row["la_vwap"] > 0 and not pd.isna(lpc):
+            vwap_dist_from_low = (lpc / row["la_vwap"] - 1) * 100
+        results.append({
+            "ticker": ticker, "group": grp(ticker), "half": half,
+            "is_gapper": int(row["is_gapper"]),
             "pm_vwap_dist": pm_vwap_dist,
-            "pm_vwap_reclaim": pm_vwap_reclaim,
-            "pm_volume": pm_volume,
-            "prior_vwap_dist": prior_vwap_dist,
-            "vwap_dist_from_low": vwap_dist_from_low,
-            "is_gapper": is_gapper,
-            "half": half,
+            "pm_vwap_reclaim": int(row["reclaim"]) if not pd.isna(row["reclaim"]) else 0,
+            "pm_volume": float(row["pm_v"]) if not pd.isna(row["pm_v"]) else 0.0,
+            "prior_vwap_dist": prior_vwap_dist, "vwap_dist_from_low": vwap_dist_from_low,
         })
+    print(f"{ticker}: {len(agg)} dates", flush=True)
 
-feat = pd.DataFrame(records)
-print(f"Records: {len(feat)}")
-print(f"Gappers: {feat['is_gapper'].sum()}")
-print(f"PM VWAP dist not NaN: {feat['pm_vwap_dist'].notna().sum()}")
-print(f"Prior VWAP dist not NaN: {feat['prior_vwap_dist'].notna().sum()}")
-print(f"Low-anchor VWAP dist not NaN: {feat['vwap_dist_from_low'].notna().sum()}")
+out = pd.DataFrame(results)
+print(f"rows={len(out)}  gappers={int(out.is_gapper.sum())} ({out.is_gapper.mean()*100:.2f}%)")
+for hl in ["half1","half2"]:
+    s = out[out.half == hl]
+    print(f"  {hl}: n={len(s)} gappers={int(s.is_gapper.sum())} base={s.is_gapper.mean()*100:.2f}%")
+print("by group:", {gname: f"n={len(s)} g={int(s.is_gapper.sum())} {s.is_gapper.mean()*100:.1f}%"
+                    for gname, s in out.groupby("group")})
 
-feat.to_csv("ensembles/premarket_movers/work/step7_vwap_features.csv", index=False)
+h1 = out[out.half == "half1"]; h2 = out[out.half == "half2"]
+b1r, b2r = h1.is_gapper.mean()*100, h2.is_gapper.mean()*100
 
-# === BUCKET ANALYSIS ===
-print("\n" + "="*80)
-print("STEP 7: VWAP BUCKET ANALYSIS")
-print("="*80)
+def rate_line(label, mask):
+    def f(s, base):
+        n = len(s)
+        if n == 0: return "n=0"
+        return f"n={n} {s.is_gapper.mean()*100:.1f}% (base {base:.1f}%)"
+    s1, s2 = h1[mask[h1.index]], h2[mask[h2.index]]
+    print(f"  {label:<36} H1 {f(s1,b1r):<30} H2 {f(s2,b2r):<30}")
 
-def bucket_analysis(df, col, buckets):
-    if col not in df.columns:
-        return []
-    sub_with_col = df.dropna(subset=[col])
-    if len(sub_with_col) < 50:
-        return []
-    results = []
-    overall_rate = df["is_gapper"].mean()
-    for lo, hi in buckets:
-        if lo is None:
-            mask = sub_with_col[col] < hi
-            label = f"< {hi}"
-        elif hi is None:
-            mask = sub_with_col[col] >= lo
-            label = f">= {lo}"
-        else:
-            mask = (sub_with_col[col] >= lo) & (sub_with_col[col] < hi)
-            label = f"[{lo},{hi})"
-        cnt = int(mask.sum())
-        if cnt < 20:
-            continue
-        bucket_rate = sub_with_col.loc[mask, "is_gapper"].mean() * 100
-        p = overall_rate
-        se = np.sqrt(p * (1-p) / cnt) if cnt > 0 else 0.01
-        z = (bucket_rate/100 - p) / se if se > 0 else 0
-        results.append((label, bucket_rate, cnt, z))
-    return results
+print("\n=== PM VWAP DISTANCE buckets (last PM price vs PM VWAP, %) ===")
+for lo, hi, lab in [(-100,-3,"<-3%"),(-3,-1,"-3 to -1%"),(-1,0,"-1 to 0%"),
+                    (0,1,"0-1%"),(1,3,"1-3%"),(3,100,">3%")]:
+    rate_line(f"pm_vwap_dist {lab}", (out.pm_vwap_dist >= lo) & (out.pm_vwap_dist < hi))
 
-for g in ["SOXL", "HighVol", "MegaCap", "All"]:
-    for h in ["half1", "half2"]:
-        if g == "All":
-            sub = feat
-        else:
-            sub = feat[(feat["group"]==g) & (feat["half"]==h)]
-        if len(sub) < 50:
-            continue
-        base_rate = sub["is_gapper"].mean() * 100
-        print(f"\n--- {g}/{h}: {len(sub)} days, base={base_rate:.1f}% ---")
-        
-        for col_name, col_label, bucket_defs in [
-            ("pm_vwap_dist", "PM VWAP dist (%)", [(-3,0), (0,1), (1,3), (3,None)]),
-            ("prior_vwap_dist", "Prior VWAP dist (%)", [(-3,0), (0,1), (1,3), (3,None)]),
-            ("vwap_dist_from_low", "Low-anchor VWAP (%)", [(-10,-5), (-5,-2), (-2,0), (0,2), (2,5), (5,None)]),
-        ]:
-            valid_n = sub[col_name].notna().sum()
-            if valid_n < 50:
-                print(f"  {col_label}: only {valid_n} non-NaN, skipping")
-                continue
-            results = bucket_analysis(sub, col_name, bucket_defs)
-            print(f"\n  {col_label} (n_valid={valid_n}):")
-            for label, rate, n, z in results:
-                flag = " **ELEVATED **" if rate > base_rate * 1.3 and z > 1.5 else ""
-                print(f"    {label}: {rate:.1f}% (n={n}, z={z:.2f}){flag}")
-        
-        # Reclaim
-        reclaim_cnt = (sub["pm_vwap_reclaim"] == 1).sum()
-        reclaim_gappers = sub[sub["pm_vwap_reclaim"] == 1]["is_gapper"].sum()
-        no_reclaim_cnt = (sub["pm_vwap_reclaim"] == 0).sum()
-        no_reclaim_gappers = sub[sub["pm_vwap_reclaim"] == 0]["is_gapper"].sum()
-        reclaim_rate = reclaim_gappers / reclaim_cnt * 100 if reclaim_cnt > 0 else 0
-        no_reclaim_rate = no_reclaim_gappers / no_reclaim_cnt * 100 if no_reclaim_cnt > 0 else 0
-        print(f"\n  Reclaim: reclaim={reclaim_cnt} ({reclaim_rate:.1f}%), no_reclaim={no_reclaim_cnt} ({no_reclaim_rate:.1f}%), base={base_rate:.1f}%")
+print("\n=== PM VWAP RECLAIM ===")
+rate_line("pm_vwap_reclaim=1", out.pm_vwap_reclaim == 1)
+rate_line("pm_vwap_reclaim=0", out.pm_vwap_reclaim == 0)
+
+print("\n=== PRIOR-SESSION VWAP DISTANCE (last PM price vs prior RTH VWAP, %) ===")
+for lo, hi, lab in [(-100,-3,"<-3%"),(-3,-1,"-3 to -1%"),(-1,0,"-1 to 0%"),
+                    (0,1,"0-1%"),(1,3,"1-3%"),(3,100,">3%")]:
+    rate_line(f"prior_vwap_dist {lab}", (out.prior_vwap_dist >= lo) & (out.prior_vwap_dist < hi))
+
+print("\n=== 20-SESSION LOW-ANCHORED VWAP DISTANCE (%) ===")
+for lo, hi, lab in [(-100,-10,"<-10%"),(-10,-5,"-10 to -5%"),(-5,-2,"-5 to -2%"),
+                    (-2,0,"-2 to 0%"),(0,2,"0-2%"),(2,5,"2-5%"),(5,100,">5%")]:
+    rate_line(f"vwap_dist_from_low {lab}", (out.vwap_dist_from_low >= lo) & (out.vwap_dist_from_low < hi))
+
+print("\n=== PM VOLUME (shares) ===")
+for lo, hi, lab in [(0,1,"<1k"),(1000,10000,"1k-10k"),(10000,100000,"10k-100k"),
+                    (100000,1e9,">100k")]:
+    rate_line(f"pm_volume {lab}", (out.pm_volume >= lo) & (out.pm_volume < hi))
+
+print("\n=== BY GROUP: pm_vwap_dist >=1% ===")
+for gname in ["All","HighVol","SOXL","MegaCap"]:
+    sub = out if gname == "All" else out[out.group == gname]
+    h1g = sub[sub.half == "half1"]; h2g = sub[sub.half == "half2"]
+    b1g, b2g = h1g.is_gapper.mean()*100, h2g.is_gapper.mean()*100
+    m = sub.pm_vwap_dist >= 1
+    def f(s, base):
+        n = len(s)
+        if n == 0: return "n=0"
+        return f"n={n} {s.is_gapper.mean()*100:.1f}% (base {base:.1f}%)"
+    print(f"  {gname:<10} H1 {f(h1g[m[h1g.index]],b1g):<32} H2 {f(h2g[m[h2g.index]],b2g):<32}")
 
 print("\nDone.")
