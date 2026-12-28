@@ -17,7 +17,7 @@ How you work:
 2. Measure with pandas in the terminal. Every number you write must come from a command you ran; put the command
    next to the number in your note. If you did not measure it, write "not measured".
 3. Don't fool yourself. Find a pattern on 2024-04-01..2025-06-30 ONLY, then check it on 2025-07-01..2026-10-31.
-   Propose it only if it holds in BOTH halves after 0.2% round-trip costs, on at least 100 trades in each. Report both
+   Propose it only if it holds in BOTH halves (no cost in testing since 2026-12-28), on at least 100 trades in each. Report both
    halves, even when the second one kills it (that is a finding too: write it in the note).
 4. A pattern is not a reason. For each card, name who is FORCED to trade (index rebalances, ETF creations, option
    expiry and dealer hedging, funding resets, liquidations, scheduled data, lock-up expiries) and why that leaves

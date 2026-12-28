@@ -21,7 +21,7 @@ def luck_bar(trials):
     return (1 - g) * norm.ppf(1 - 1 / trials) + g * norm.ppf(1 - 1 / (trials * math.e))
 
 
-def backtest(df, signal, fee_bps=10):
+def backtest(df, signal, fee_bps=0):   # no cost in testing (greg, 2026-12-28); was 10
     pos = signal.shift(1).fillna(0)  # trade on the NEXT bar: no peeking
     ret = df["close"].pct_change().fillna(0)
     cost = pos.diff().abs().fillna(pos.abs()) * fee_bps / 1e4

@@ -9,8 +9,8 @@ stop_after_rejects: none
 focus: yes
 ---
 QUESTION (greg, 2026-12-26): which PRE-MARKET patterns pick out a ticker that will rise more than 5% after the open,
-usually within the first hour (06:30-07:30 PT)? And can a rule that buys those tickers be traded after 0.2% round-trip
-costs?
+usually within the first hour (06:30-07:30 PT)? And can a rule that buys those tickers be traded (the desk tests with no cost since 2026-12-28;
+it was 0.2% round trip before)?
 
 FORCED FLOW to look for (find and cite research yourself, web): overnight news and earnings re-price a stock before
 the open and the regular session finishes the move; short sellers caught by a pre-market gap must cover at the open;
@@ -62,7 +62,7 @@ Step 9 measures: residual's distribution per half (count, mean, 5th/50th/95th pe
 Step 10, two rules, nothing else, no other thresholds or exits:
   A (long): residual <= -1.0% -> buy SOXL at the 09:30 ET bar's open, sell at the 10:30 ET bar's open.
   B (short): residual >= +1.0% -> short SOXL at the 09:30 ET open, cover at the 10:30 ET open.
-  0.2% round trip on each. Report per half: trades, mean net, t, daily t, win rate. The desk's bar applies (t > 3 in
+  No cost (greg, 2026-12-28: the desk tests with no cost). Report per half: trades, mean net, t, daily t, win rate. The desk's bar applies (t > 3 in
   EACH half, >= 100 trades per half, daily t > 2). If a rule fires on fewer than 100 days per half, say so: it fails
   the bar, do not loosen the threshold. Card a rule only if it clears the bar; otherwise log both as REJECT trials.
   SOXX and SOXL can trade at different times in thin pre-market minutes: say how often their last trades were more
@@ -105,7 +105,7 @@ in the pre-market range or vs its VWAP; RSI or MACD divergence in the last pre-m
 divergence: don't card that rule again; measuring divergence as a predictor of the +5% day is yours.) Report hit rate vs the 3% base rate with
 counts, per ticker group (the 3x ETF, the high-volatility names, the mega caps). Then, and only for a feature that
 holds in both halves, measure a TRADABLE version: buy at the 06:30 PT open (or the next bar's open after a signal),
-sell after the first close at or above +5%, else by 07:30 PT, after 0.2% round trip.
+sell after the first close at or above +5%, else by 07:30 PT (no cost since 2026-12-28).
 
 CARDS: Data that tests it: data/minute_sip. The desk scores minute rules per ticker (one Series per 1m bar, decided at
 its close, filled at the next bar's open). Use the card's Variants line for a sweep (thresholds, 1m vs 5m bars,

@@ -103,7 +103,7 @@ def score(df, fn, mode, trials, exam):
 
 
 MINUTE_EXAM_DIR = "minute"   # data/minute_sip (practice) -> data/minute (exam): same tickers, same format
-FEE = 0.001
+FEE = 0.0   # per side; no cost in testing (greg, 2026-12-28); was 0.001
 
 
 def minute_files(folder):

@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fast_drop_variants import load, score  # noqa: E402  (load refuses exam rows)
 from run import tstat  # noqa: E402
 
-PIVOT_BARS, MIN_GAP, MAX_GAP, RIGHT, RSI_N, FEE = 5, 5, 60, 1, 14, 0.001
+PIVOT_BARS, MIN_GAP, MAX_GAP, RIGHT, RSI_N, FEE = 5, 5, 60, 1, 14, 0.0   # no cost in testing (greg, 2026-12-28)
 QUAL = (5 * 60 + 30, 6 * 60 + 30)   # confirm bar CLOSE in [05:30, 06:30] PT
 ENTRY = (6 * 60, 9 * 60)            # signal bar CLOSE in [06:00, 09:00] PT
 FLAT = 13 * 60                      # last bar must CLOSE by 13:00 PT

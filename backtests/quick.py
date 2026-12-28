@@ -14,7 +14,7 @@ The guide with examples is backtests/QUICK.md. In short:
 
 Why it is fast: the data is read once and every setting runs in the same process (rustish's sweep scripts work the
 same way); tf bars are cached per ticker. Why its numbers are the desk's: trades come from scripts/score_rule.py's
-minute_trades (in at the next bar's open, out at the open after the position ends, 0.1% per side) and the t and
+minute_trades (in at the next bar's open, out at the open after the position ends, no cost since 2026-12-28) and the t and
 daily t are the desk's (daily t: one mean return per entry day across tickers).
 
 A sweep picks its best setting on HALF 1 ONLY and then shows that setting's half 2: that half-2 number is the only
@@ -33,7 +33,7 @@ from backtests.run import luck_bar, tstat  # noqa: E402
 _spec = importlib.util.spec_from_file_location("score_rule", os.path.join(ROOT, "scripts", "score_rule.py"))
 _SR = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_SR)
-minute_trades = _SR.minute_trades           # the desk's own trade builder: same fills, same 0.1% per side
+minute_trades = _SR.minute_trades           # the desk's own trade builder: same fills, same cost (0 since 2026-12-28)
 
 EXAM = pd.Timestamp("2026-11-01")           # never read: load() cuts every file before it
 HALVES = {"half 1": ("2024-04-01", "2025-06-30"), "half 2": ("2025-07-01", "2026-10-31")}

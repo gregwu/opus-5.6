@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from run import luck_bar, tstat  # noqa: E402
 
 P = dict(bar_rvol=4.0, from_et=9 * 60 + 30, to_et=12 * 60, off_high_pct=2.5, drop_30m_pct=1.0, rsi_max=30.0,
-         hold_min=60, stop_buffer_pct=0.3, fee=0.001)
+         hold_min=60, stop_buffer_pct=0.3, fee=0.0)   # no cost in testing (greg, 2026-12-28)
 
 
 def rule_fast_drop(d, p=P):

@@ -256,7 +256,7 @@ WHAT THE DESK REFUSED FROM YOUR LAST TURN (fix the cause, or the same files are 
 {chr(10).join('- ' + r for r in refused) if refused else '(nothing)'}
 
 THE DESK'S PASS BAR (a card below it is a wasted trial):
-- t > {bar:.2f} in EACH half after the 0.2% round-trip cost, with at least 100 trades in each half; the desk's daily
+- t > {bar:.2f} in EACH half (no cost: the desk tests gross since 2026-12-28), with at least 100 trades in each half; the desk's daily
   t must also exceed 2. Today's bar is max(3, the luck bar after every trial so far): it rises with each card.
 - Compute t on INDEPENDENT observations: one return per trade on a single instrument, or one return per day (or per
   month) for a basket of stocks. Stocks that trade on the same day move together: counting each stock-day or
@@ -280,8 +280,8 @@ HAND BACK ONLY THESE FILES (the desk drops anything else):
    Your analysis scripts: save them as ensembles/{name}/work/<short_name>.py (lowercase, digits, _; at most {AA.MAX_WORK_FILES} files,
    {AA.MAX_WORK_BYTES // 1000} KB each; new or updated). They are in your sandbox next turn: RERUN or extend them instead of rewriting. The
    desk keeps no data files (csv, parquet): a work/ script rebuilds them.{work_list}
-3. At most {MAX_CARDS} NEW idea cards, ideas/<rule_name>.md, only for patterns that held in BOTH halves after 0.2%
-   round-trip costs with at least 100 trades in each, at the pass bar above. Write every field as a list line
+3. At most {MAX_CARDS} NEW idea cards, ideas/<rule_name>.md, only for patterns that held in BOTH halves (no cost
+   since 2026-12-28) with at least 100 trades in each, at the pass bar above. Write every field as a list line
    exactly as shown, starting with "- **". Each card names the forced flow, states the brief's data limits in
    Caveats, and uses only '# Idea card' plus these lines:
    - **Rule (ONE sentence):** a mechanical rule using only data from BEFORE the bar it trades

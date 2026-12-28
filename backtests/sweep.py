@@ -31,7 +31,7 @@ from backtests import trials as T  # noqa: E402
 EXAM = "2026-11-01"
 DEV = ("2000-01-01", "2021-12-31")
 HOLDOUT = ("2022-01-01", "2026-10-31")
-FEE = 0.001
+FEE = 0.0   # per side; no cost in testing (greg, 2026-12-28); was 0.001
 TICKER = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 
 

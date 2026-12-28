@@ -10,7 +10,8 @@ The desk rules are in [CLAUDE.md](CLAUDE.md). They apply to every agent, whateve
 - **No forecasts.** Write rules; let code test them on raw price data.
 - **Exam = data after 2026-11-01.** Test on it, never tune on it.
 - **No peeking.** Signals use only data from before the bar they trade on; trades fill on the next bar.
-- **Costs everywhere.** 0.1% per side (fees + spread + slippage).
+- **No cost in testing** (greg, 2026-12-28): the scorers charge nothing; results are gross. Say so when you
+  report a result; the paper account still charges 0.1% per side.
 - **Count every try.** Every idea and every change goes into `reports/trials.csv`, failures included.
 - **Never edit `risk/`.** The human approves it once; deny rules lock it.
 - **Never invent a number.** If it wasn't measured, write "not measured".

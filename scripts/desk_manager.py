@@ -53,7 +53,7 @@ backtests/engine_specs/<name>.json is run by rustish's own simulator (desk_expor
 branch) on minute bars, in a docker container: read-only, no .env, no broker keys, only DATABASE_URL (read-only
 use), the bar cache and the desk's own simulator config (backtests/engine_config/autobot.json: regular-hours
 entries, rustish's pre-exam guard defaults), all read-only; it writes only the trade list. The desk scores the trade list itself (scripts/score_trades.py):
-0.1% per side, t-stat per trade above the luck bar, daily-average t > 2, >= 100 trades, rustish's causality check clean.
+no cost in testing (greg, 2026-12-28), t-stat per trade above the luck bar, daily-average t > 2, >= 100 trades, rustish's causality check clean.
 Practice = 2024-04-01..2026-10-31, exam = 2026-11-01 onward, once, for the spec whose sha the Skeptic saw.
 """
 import argparse, contextlib, datetime as dt, glob, hashlib, json, os, re, signal, subprocess, sys, tempfile, threading, time, urllib.request
@@ -912,7 +912,7 @@ def step(st, action, name):
                     f" high, low, close, volume; gaps where nothing traded).\n"
                     f"Return a Series indexed like d: 1 = long, 0 = flat, -1 = short, decided at the CLOSE of each 1m bar"
                     f" using only bars up to it. The desk buys at the NEXT bar's open, sells at the open of the bar after the"
-                    f" position goes back to 0, and charges 0.1% per side. An exit 'at 13:00 PT' is position 0 from the bar"
+                    f" position goes back to 0, at no cost (since 2026-12-28). An exit 'at 13:00 PT' is position 0 from the bar"
                     f" closing at 13:00 PT.\n"
                     f"Use the desk's helpers (they keep the future out): from backtests.minute_tools import bars, to_minutes,"
                     f" pt_minutes, et_minutes, pt_date, daily.  bars(d, 5) = complete 5-minute bars, each on the 1m bar that closes"
@@ -957,7 +957,7 @@ def step(st, action, name):
                 f"Data: {i['data']} with columns {COLUMNS.get(i['data'], '?')}. In this sandbox it stops before {EXAM}.\n"
                 f"The file must define  def rule_{name}(d):  returning a pandas Series indexed like d: 1 = long, 0 = flat,"
                 f" -1 = short, decided at the CLOSE of each bar using only rows up to that bar (the backtester trades it on"
-                f" the next bar and charges 0.1% per side). End the file with  RULES = {{\"{name}\": rule_{name}}}.\n"
+                f" the next bar, no cost). End the file with  RULES = {{\"{name}\": rule_{name}}}.\n"
                 f"Only import numpy, pandas and math. No file reading, no shift(-k), no centered windows, no statistics"
                 f" over the whole series (each bar may only use the past). A 'sell N bars later' exit is a holding count.\n"
                 f"Check it runs: python -c \"import pandas as pd, importlib.util as u; s=u.spec_from_file_location('r','backtests/agent_rules/{name}.py');"
@@ -1450,8 +1450,8 @@ def run_early_review(st, q):
     task = (f"EARLY REVIEW requested on the board (message #{q['id']}) by {q['from']}: read the idea card {i.get('card')}"
             f"{code}. It has NOT been scored. Look for what would make a result meaningless before anyone spends a trial:"
             f" a rule that peeks at the future, the wrong data file for the claim (data: {i.get('data')}), a 'forced"
-            f" flow' that doesn't force anyone, too few events to reach 100 trades, a cost (0.2% round trip) the move"
-            f" can't pay, survivor bias, or a repeat of a rejected card in ideas/. Check the data with pandas if useful"
+            f" flow' that doesn't force anyone, too few events to reach 100 trades (the desk tests with no cost since"
+            f" 2026-12-28, so a tiny move can pass: say if real costs would eat it), survivor bias, or a repeat of a rejected card in ideas/. Check the data with pandas if useful"
             f" (it stops before {EXAM}). Answer ONLY on the board: write board/outbox.jsonl with ONE message"
             f' {{"to": ["{q["from"]}"], "topic": "note", "re": {q["id"]}, "body": "<your findings, at most 2000'
             f' characters>", "refs": ["{i.get("card")}"]}}. Write no other file. This review sets no verdict.')

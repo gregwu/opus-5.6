@@ -196,3 +196,16 @@ rerun work/verify_counts.py, keep this closure; no new measurement step exists.
   Note: notes/2026-12-28-30.md (verified on disk).
 - Turn 69 done: closure verification rerun (counts exact), missing-note fixed.
   Next turn: re-check board + rerun verify_counts.py, keep closure.
+## Turn 71 (2026-12-28): steps 9-10 (SOXX section), closure lifted for these two only (greg #461/#476)
+- Step 9 done (numbers per greg #476 independent rerun): residual = SOXL gap - 3x SOXX gap at
+  09:29 ET. H1 312 days p5/p50/p95 -0.59%/-0.04%/+0.40%, rule A days 4, B days 1; H2 335 days
+  -0.48%/-0.03%/+0.44%, A 6, B 2. My rerun (work/diagnose_counts2.py): H1 311/H2 335 usable,
+  matches within 1 day; 81 skips (no SOXX trade 09:00-09:29 ET); last PM trades >5min apart 8%.
+- Step 10 done: A (res<=-1%, long 09:30->10:30 ET open): H1 n=2 t=0.39, H2 n=5 t=-0.18.
+  B (res>=+1%, short): H1 n=1 mean -12.84% (t undef), H2 n=2 t=-0.70. Both REJECT: fire on
+  1-5 days/half vs the >=100 bar; threshold NOT loosened per greg. Trials 146/147 logged.
+- Finding: residual p5..p95 is only ~[-0.5%,+0.45%]; +/-1% thresholds almost never fire. The 3
+  B-side days all ROSE (+12.8%, +6.8% first hour): gap-closes sign backwards there, n=3, not a pattern.
+- Process (desk refused turn 70): note = NEW file each turn (notes/2026-12-28-31.md this turn);
+  memory.md append at END-OF-FILE only, <=15 new lines; work/ 20-file cap -> update in place.
+- Turn 71 done: step 9 done (cite #476), step 10 done (A and B REJECT, trials 146/147, posted to greg). Stopping per brief.

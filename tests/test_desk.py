@@ -2114,7 +2114,8 @@ class TestFastDrop(unittest.TestCase):
         idx = pd.date_range("2026-11-02 15:00", periods=80, freq="1min")
         d = pd.DataFrame({"open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0, "volume": 1.0}, index=idx)
         sig = pd.Series(False, index=idx); sig.iloc[0] = True
-        t = FD.trades(d, sig)[0]  # signal low 99.5 -> stop 99.2015, never reached: time exit after 60 bars
+        self.assertEqual(FD.trades(d, sig)[0]["net"], FD.trades(d, sig)[0]["gross"])   # no cost in testing
+        t = FD.trades(d, sig, {**FD.P, "fee": 0.001})[0]  # signal low 99.5 -> stop 99.2015, never reached: time exit after 60 bars
         self.assertEqual((t["why"], pd.Timestamp(t["exit_at"])), ("time", idx[60]))
         self.assertAlmostEqual(t["net"], -0.002)
         d.iloc[5, d.columns.get_loc("low")] = 98.0; d.iloc[5, d.columns.get_loc("open")] = 99.0
@@ -2402,7 +2403,10 @@ class TestPremarketDivSweep(unittest.TestCase):
         d = pd.DataFrame({"open": c, "high": c + 0.02, "low": c - 0.02, "close": c, "volume": 1.0}, index=idx)
         seen = 0
         for tf in (1, 5):
-            for tr in self.PD.trades(d, tf, (12, 26, 9), "either"):
+            from unittest import mock
+            with mock.patch.object(self.PD, "FEE", 0.001):
+                trs = self.PD.trades(d, tf, (12, 26, 9), "either")
+            for tr in trs:
                 seen += 1
                 close_pt = (pd.Timestamp(tr["signal_at"]) + pd.Timedelta(minutes=tf)).tz_localize("UTC").tz_convert("America/Los_Angeles")
                 self.assertTrue(6 * 60 <= close_pt.hour * 60 + close_pt.minute <= 9 * 60)
@@ -2431,7 +2435,8 @@ class TestMinutePanel(unittest.TestCase):
         pos = pd.Series(0.0, index=self.d.index)
         pos.iloc[10:20] = 1          # decided at the close of bar 10 -> in at bar 11's open, out at bar 21's open
         pos.iloc[30:35] = -1
-        tr = self.SR.minute_trades(self.d, pos)
+        self.assertTrue(all(t["net"] == t["gross"] for t in self.SR.minute_trades(self.d, pos)))   # no cost in testing
+        tr = self.SR.minute_trades(self.d, pos, fee=0.001)
         self.assertEqual(len(tr), 2)
         o = self.d["open"].values
         self.assertEqual(tr[0]["entry_at"], self.d.index[11])
@@ -2667,7 +2672,6 @@ class TestMinutePanel(unittest.TestCase):
             self.assertFalse(r["peeks"])
             self.assertGreater(r["trades"], 100)
             self.assertIn("t_daily", r)
-            self.assertLess(r["mean_net"], 0)                                   # random walk minus costs
             self.assertFalse(r["pass"])
 
 

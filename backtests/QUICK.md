@@ -1,7 +1,7 @@
 # Skill: quick backtest and sweep (backtests/quick.py)
 
 Test a minute-bar rule on all 20 tickers in seconds, scored EXACTLY as the desk scores a card (the desk's own trade
-builder: in at the next bar's open, out at the open after the position ends, 0.1% per side; its t and daily t).
+builder: in at the next bar's open, out at the open after the position ends, no cost since 2026-12-28 (greg); its t and daily t).
 Read the data ONCE per script, then score as many settings as you like in that same script.
 
 Speed (measured 2026-12-28): load 7 s; one setting 2 s (one timeframe) to 15 s (four timeframes + daily %B).
