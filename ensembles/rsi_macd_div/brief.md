@@ -43,7 +43,7 @@ WHAT THE DESK ALREADY KNOWS (do not repeat these as cards):
 So: the short timeframes failed. Look at 30m, 1h, 2h, 4h and daily signals, regular hours, holding hours to days.
 
 ONE STEP PER TURN: your context is small. Each turn takes the NEXT step below that memory.md does not mark done,
-appends the numbers to the note, and ends by writing in memory.md 'step N done' (or 'step N failed: why'). After step 6,
+appends the numbers to the note, and ends by writing in memory.md 'step N done' (or 'step N failed: why'). After step 8,
 loop: steps 5-6 again with the next idea from your memory's list. Run work/ scripts, don't read them whole.
   1. Rebuild Double RSI with the defaults on every ticker (30m/1h/2h/4h bars from the 1m bars, regular hours, daily %B).
      Trades, mean net return after 0.2% round trip and t per ticker and per half. Check it against trial 37 on SOXL.
@@ -56,6 +56,23 @@ loop: steps 5-6 again with the next idea from your memory's list. Run work/ scri
      looking: 1h 7, 4h 5, daily 5) or until the MACD line crosses under its signal. Per timeframe and ticker group.
   6. Combine at most 3 features that held in BOTH halves into ONE rule and card it only if it clears the bar below on
      the tradable version (all days it fires, entries at a price you could get). Variants: fix them in the card.
+  7. (greg, 2026-12-28) IS IT TIMING OR JUST BEING LONG? Double RSI made money in step 1 (+0.91% net per trade), but
+     it is long only and these stocks mostly rose. Same run as step 1 (defaults, same trades), per half:
+     a) buy-and-hold of each ticker and of the equal-weight basket (first regular-session open to last close);
+     b) the fraction of regular-session minutes the rule is long, per ticker;
+     c) the rule's summed net return per ticker vs buy-and-hold x that fraction (the drift it would earn by being
+        long that much at random). Table per ticker and per half, with counts. If the rule does not beat (c), its
+        profit is market drift, not timing: write that in memory.md as the step's verdict.
+  8. (greg, 2026-12-28) RUSTISH'S LIVE VERSION, exactly. rustish's live settings differ from step 1 in two ways:
+     a) 24-hour sessions: rustish builds its bars on Webull's buckets over every session, not regular hours only;
+        its daily %B (bb_tf 1440) uses those days. The desk's minute files have no after-hours (bars 04:00-15:59 ET),
+        so here that means pre-market plus regular hours: say in the note that after-hours is missing.
+        Rebuild step 1 that way (RSI 14/50, the same ladder), fills still at the next minute, costs still 0.2%.
+     b) SOXL's own settings (rustish strategies/double_rsi_tickers.json): %B on the last closed 30m bar, RSI 9/30,
+        buy_tf 240,30,240,240,240 and sell_tf 60,60,60,30,60 by level, a 3% stop under the entry price. Its
+        5-minute 'ema9_reclaim' entry filter is not restated here: leave it out and say so in the note.
+     Same tables as step 1 per half. These settings were picked by rustish's own sweep on past data, so half 1 vs
+     half 2 is the check: report both, never re-tune them. Each run is a trial: count it in memory.md.
   Keep a short list in memory.md of what to try next (one line each); write 'tried: <what>, t <x>/<y> per half'.
 
 THE PASS BAR (plain code scores your card, you never grade your own): t > 3 in EACH half after 0.2% round-trip costs,

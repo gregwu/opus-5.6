@@ -68,25 +68,29 @@ def score_rule(px, op, name, K):
     sig = signals(px, op, None, name, K)
     # shift the signal one day: act on day t's open
     s = sig.shift(1).fillna(False)
-    entry_idx = np.where(s.values)[0]
+    # FIX (turn 8): the original loop iterated over EVERY True (date, ticker) cell and kept only the
+    # first per date, then averaged ALL tickers' returns that day -- measuring "buy everything every
+    # day", identical for every rule. Score the SIGNAL properly: on each day, the mean net return of
+    # only the tickers that signalled that day (one observation per signal day = the desk's daily t).
+    S = s.values
     rows = []
-    seen = set()
-    for i in entry_idx:
-        d = px.index[i]
+    for i in range(len(px.index)):
         if i + K >= len(px.index):
             continue  # no exit price: not counted
-        if d in seen:      # one row per SIGNAL DAY (the basket's entry day), not per ticker
-            continue
-        seen.add(d)
+        d = px.index[i]
         if d < pd.Timestamp(H1[0]) or d > pd.Timestamp(H2[1]):
             continue
-        e_px = op.iloc[i]
-        x_px = op.iloc[i + K]
-        mask = ~(e_px.isna() | x_px.isna())
-        net = (x_px[mask] / e_px[mask] - 1 - COST)
-        if len(net) == 0:
+        cols = np.where(S[i])[0]
+        if len(cols) == 0:
             continue
-        rows.append((d, len(net), net.mean()))
+        e_px = op.iloc[i, cols]
+        x_px = op.iloc[i + K, cols]
+        mask = ~(e_px.isna() | x_px.isna())
+        cols = cols[mask.values]
+        if len(cols) == 0:
+            continue
+        net = op.iloc[i + K, cols].values / op.iloc[i, cols].values - 1 - COST
+        rows.append((d, len(cols), float(net.mean())))
     if not rows:
         return None
     out = pd.DataFrame(rows, columns=["date", "n", "mean_net"]).set_index("date")
