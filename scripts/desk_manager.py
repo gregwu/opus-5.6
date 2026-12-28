@@ -1176,6 +1176,50 @@ def retry_failed_scoring(st):
             event(st, name, f"scoring crashed before; manager restarted: trying again ({i['score_retries']} of {SCORE_RETRIES})")
 
 
+SANDBOX_MAX_AGE = 24 * 3600   # seconds: an agent run lasts at most AGENT_TIMEOUT, far less than this
+
+
+def sandbox_mounts():
+    """Host folders mounted by running desk sandbox containers, or None when docker cannot be asked (then nothing is
+    deleted)."""
+    try:
+        ids = subprocess.run(["docker", "ps", "-q", "--filter", "ancestor=desk-sandbox:py312"], capture_output=True,
+                             text=True, timeout=20, check=True).stdout.split()
+        if not ids:
+            return set()
+        out = subprocess.run(["docker", "inspect", "-f", "{{range .Mounts}}{{.Source}}\n{{end}}", *ids],
+                             capture_output=True, text=True, timeout=20, check=True).stdout
+        return {x.strip().rstrip("/") for x in out.splitlines() if x.strip()}
+    except Exception:
+        return None
+
+
+def clean_sandboxes(tmp=None, now=None, mounts=None):
+    """Delete agent sandbox folders (TMPDIR/desk-sandbox.XXXXXX/, a copy of the repo each, ~0.5-1 GB) older than
+    SANDBOX_MAX_AGE that no running container mounts. scripts/local_agent.sh removes its own on a normal exit; a
+    killed run leaves one behind (15 of them, 7 GB, on 2026-12-28). The run's transcript (the .log file) is kept."""
+    import shutil
+    tmp = tmp or os.environ.get("TMPDIR", "/tmp")
+    now = now or time.time()
+    mounts = sandbox_mounts() if mounts is None else mounts
+    if mounts is None:
+        return []
+    gone = []
+    for d in glob.glob(os.path.join(tmp, "desk-sandbox.*")):
+        if not os.path.isdir(d) or os.path.islink(d) or d.rstrip("/") in mounts:
+            continue
+        try:
+            if now - os.path.getmtime(d) < SANDBOX_MAX_AGE:
+                continue
+            shutil.rmtree(d)
+            gone.append(d)
+        except OSError:
+            continue
+    if gone:
+        log(f"removed {len(gone)} old agent sandbox folder(s) (over {SANDBOX_MAX_AGE // 3600} h, not in use)")
+    return gone
+
+
 def hand_coded(st):
     """A quant_failed idea whose rule file now exists was coded by hand (the blocker's own fix): score it."""
     for name, i in st["ideas"].items():
@@ -1231,6 +1275,7 @@ def _tick(st):
         st.pop("imports_done")
     sync_cards(st)
     hand_coded(st)
+    clean_sandboxes()
     rescore_engine(st)
     requeue_engine(st)
     run_services(st)

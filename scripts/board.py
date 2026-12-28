@@ -157,11 +157,21 @@ def line(m, width=None):
     return f"#{m['id']} {m['at']} {who} -> {', '.join(m['to'])} [{m['topic']}{re_}]: {body}{refs}"
 
 
-def board_block(name, n=20, max_bytes=4_000, root=None):
-    """The Board section of an agent's task: its recent messages, newest first, within max_bytes."""
+def desk_blocker(m):
+    """The desk's BLOCKER broadcast to all (resource holds, the pause file): status for the human, not for a team."""
+    return m["from"] == DESK and "all" in m["to"] and m["body"].startswith("BLOCKER ")
+
+
+HUMAN_WIDTH = 2_000   # the human's notes are rare and carry the corrections: an agent sees up to 2000 chars of each
+
+
+def board_block(name, n=20, max_bytes=6_000, root=None):
+    """The Board section of an agent's task: its recent messages, newest first, within max_bytes. The desk's BLOCKER
+    broadcasts are left out (2026-12-28: a night of resource holds pushed the human's review out of a team's window),
+    and the human's messages are cut at HUMAN_WIDTH, others at 600 chars."""
     rows, size = [], 0
-    for m in inbox(name, n, root):
-        t = line(m, 600)
+    for m in [m for m in inbox(name, n * 5, root) if not desk_blocker(m)][:n]:
+        t = line(m, HUMAN_WIDTH if m["from"] == HUMAN else 600)
         if size + len(t.encode()) > max_bytes:
             break
         rows.append(t)

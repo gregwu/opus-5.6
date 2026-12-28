@@ -570,6 +570,19 @@ class TestBoard(unittest.TestCase):
         self.assertIn("desk (fact)", block)
         self.assertLess(len(block.encode()), 1300)
 
+    def test_board_block_skips_blockers_and_keeps_human_notes(self):
+        B, d = self.B, self.d
+        note = "review: " + "x" * 1500 + " THE END"
+        B.post(B.HUMAN, ["team"], "note", note, root=d)
+        for k in range(30):   # a night of resource holds broadcast to all
+            B.post("desk", ["all"], "result", f"BLOCKER resources: hold {k}", root=d)
+        B.post("desk", ["all"], "result", "x scored t=1.0", root=d)   # a desk fact to all still shows
+        block = B.board_block("team", root=d)
+        self.assertNotIn("BLOCKER", block)
+        self.assertIn("THE END", block)          # the human's 1,500-char note is not cut at 600
+        self.assertIn("x scored t=1.0", block)
+        self.assertIn(f"#{1} ", block)
+
     def test_parallel_posts_keep_one_line_each(self):
         import threading
         B, d = self.B, self.d
@@ -2121,6 +2134,26 @@ class TestQuick(unittest.TestCase):
         low = pd.Series([9, 8, 7, 6, 5, 4, 6, 7, 8, 9, 8, 7, 6, 5, 3, 5, 6, 7.])     # lows at 5 and 14
         ind = pd.Series([0.] * 5 + [1] + [0] * 8 + [2] + [0] * 3)                  # indicator higher at the 2nd
         self.assertEqual(list(Q.bull_div(low, ind)[Q.bull_div(low, ind)].index), [15])   # on the confirm bar
+
+
+class TestSandboxCleanup(unittest.TestCase):
+    def test_removes_only_old_unused_sandbox_folders(self):
+        import desk_manager as M
+        with tempfile.TemporaryDirectory() as d:
+            mk = lambda name, age: (os.makedirs(os.path.join(d, name)), os.utime(os.path.join(d, name), (1e9 - age,) * 2))
+            mk("desk-sandbox.old", 2 * 86400)
+            mk("desk-sandbox.busy", 2 * 86400)
+            mk("desk-sandbox.new", 3600)
+            mk("other.old", 2 * 86400)
+            open(os.path.join(d, "desk-sandbox.old.log"), "w").close()
+            gone = M.clean_sandboxes(d, now=1e9, mounts={os.path.join(d, "desk-sandbox.busy")})
+            self.assertEqual([os.path.basename(x) for x in gone], ["desk-sandbox.old"])
+            self.assertEqual(sorted(os.listdir(d)), ["desk-sandbox.busy", "desk-sandbox.new", "desk-sandbox.old.log",
+                                                     "other.old"])
+            from unittest import mock
+            with mock.patch.object(M, "sandbox_mounts", lambda: None):          # docker cannot be asked: keep all
+                self.assertEqual(M.clean_sandboxes(d, now=1e9 + 9e9), [])
+            self.assertIn("desk-sandbox.busy", os.listdir(d))
 
 
 class TestEnsemblesChart(unittest.TestCase):
