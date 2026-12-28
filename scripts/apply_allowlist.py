@@ -88,7 +88,11 @@ IDEA_UNTESTED = ("Trial #", "Practice", "Exam (after 2026-11-01)", "Skeptic verd
 def changed_files(sandbox):
     out = subprocess.run(["git", "-C", sandbox, "status", "--porcelain", "-uall"],
                          capture_output=True, text=True, check=True).stdout
-    return [line[3:].strip('"') for line in out.splitlines() if line.strip()]
+    changed = [line[3:].strip('"') for line in out.splitlines() if line.strip()]
+    # board/ is git-ignored (the live board), so git status never lists the outbox: look for it directly.
+    if OUTBOX not in changed and os.path.isfile(os.path.join(sandbox, OUTBOX)):
+        changed.append(OUTBOX)
+    return changed
 
 
 def read(path):

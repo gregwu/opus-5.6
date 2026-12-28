@@ -673,6 +673,13 @@ class TestBoardAllowlist(TestAllowlist):
         self.assertEqual(len(rejected), 6)
         self.assertFalse(os.path.exists(os.path.join(self.repo, "board", "outbox.jsonl")))
 
+    def test_outbox_posted_when_board_is_git_ignored(self):
+        import board
+        self._w(self.sb, ".gitignore", "board/\n")
+        applied, rejected = self._box([{"to": ["coder"], "topic": "request", "body": "code it"}])
+        self.assertEqual([m["from"] for m in board.read_all(self.repo)], ["analyst"])
+        self.assertIn("board/outbox.jsonl: 1 message(s) posted as analyst", applied)
+
     def test_outbox_limits_and_flags(self):
         import board
         applied, rejected = self._box([{"to": ["all"], "topic": "note", "body": f"m{k}"} for k in range(12)])
