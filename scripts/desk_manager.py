@@ -1439,11 +1439,16 @@ def queue_monitor(st, item):
     q.append(dict(item, id=st["monitor_seq"]))
 
 
+MONITORS_AT_ONCE = 2   # = vLLM --max-num-seqs; each review has its own slot and Hermes home
+
+
 def monitor_due(st, today):
-    """The oldest queued review whose subject isn't running now, within the monitor's daily runs. None if none."""
+    """The oldest queued review whose subject isn't running now or being reviewed, within the monitor's daily runs.
+    Up to MONITORS_AT_ONCE reviews run at once, one per subject: a team waits for its own review before its next turn,
+    so one review at a time left a slot idle behind another team's review (2026-12-28). None if none."""
     import desk_agents as DA
-    if "monitor" in {v.get("agent") for v in _slots.values()}:
-        return None   # one at a time
+    if sum(v.get("agent") == "monitor" for v in _slots.values()) >= MONITORS_AT_ONCE:
+        return None
     if cap_room(DA.runs_today(st, "monitor", today), MONITOR_PER_DAY) <= 0:
         return None
     return next((q for q in st.get("monitor_queue", []) if q["name"] not in busy_names()), None)

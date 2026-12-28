@@ -2085,6 +2085,44 @@ class TestFocusAndOffData(unittest.TestCase):
         self.assertIn("ETH", M.OFF_DATA[M.pick_data("data/ETHUSDT_1h.csv")])
 
 
+class TestQuick(unittest.TestCase):
+    """backtests/quick.py must score a rule exactly as the desk's scorer (scripts/score_rule.py) does."""
+
+    def test_matches_the_desk_scorer(self):
+        import importlib.util
+        import backtests.quick as Q
+        spec = importlib.util.spec_from_file_location("sr", os.path.join(ROOT, "scripts", "score_rule.py"))
+        SR = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(SR)
+        rng = np.random.default_rng(3)
+        with tempfile.TemporaryDirectory() as d:
+            for sym in ("AAA", "BBB"):
+                idx = pd.date_range("2024-04-01 13:30", periods=60 * 24 * 40, freq="1min")
+                c = 100 * np.exp(np.cumsum(rng.normal(0, 0.001, len(idx))))
+                pd.DataFrame({"open": c, "high": c * 1.001, "low": c * 0.999, "close": c, "volume": 100},
+                             index=idx).to_csv(os.path.join(d, f"{sym}_1m.csv"))
+            def rule(x, tf=60):
+                b = Q.on(x, tf)
+                line, sig = Q.macd(b.close, 12, 26, 9)
+                return Q.back(Q.position(Q.cross_up(line, sig), Q.cross_down(line, sig)), x)
+            mine = Q.score(Q.load(folder=d), rule)["all"]
+            desk = SR.score_minutes(d, rule, "practice", 10, "2026-11-01")
+        self.assertGreater(mine["trades"], 20)
+        self.assertEqual(mine["trades"], desk["trades"])
+        self.assertAlmostEqual(mine["t"], desk["t"], places=9)
+        self.assertAlmostEqual(mine["t_daily"], desk["t_daily"], places=9)
+
+    def test_events_and_divergence(self):
+        import backtests.quick as Q
+        idx = pd.date_range("2024-04-01", periods=10, freq="1min")
+        d = pd.DataFrame({"close": range(10)}, index=idx)
+        flag = pd.Series([False, True], index=idx[[3, 7]])
+        self.assertEqual(list(Q.at(flag, d)), [i == 7 for i in range(10)])           # only where it completes
+        low = pd.Series([9, 8, 7, 6, 5, 4, 6, 7, 8, 9, 8, 7, 6, 5, 3, 5, 6, 7.])     # lows at 5 and 14
+        ind = pd.Series([0.] * 5 + [1] + [0] * 8 + [2] + [0] * 3)                  # indicator higher at the 2nd
+        self.assertEqual(list(Q.bull_div(low, ind)[Q.bull_div(low, ind)].index), [15])   # on the confirm bar
+
+
 class TestEnsemblesChart(unittest.TestCase):
     def test_graph_and_page(self):
         import ensembles_chart as C
@@ -2622,7 +2660,11 @@ class TestTurnChecks(unittest.TestCase):
                 M._slots.clear()
                 self.assertEqual(M.monitor_due(st, "2026-12-26")["name"], "ens_a")
                 M._slots[0] = {"action": "monitor", "name": "x", "agent": "monitor", "idea": False}
-                self.assertIsNone(M.monitor_due(st, "2026-12-26"))              # one at a time
+                self.assertEqual(M.monitor_due(st, "2026-12-26")["name"], "ens_a")   # another team's review runs too
+                M._slots[0]["name"] = "ens_a"
+                self.assertIsNone(M.monitor_due(st, "2026-12-26"))              # never two of the same subject
+                M._slots[0]["name"], M._slots[1] = "x", {"action": "monitor", "name": "y", "agent": "monitor", "idea": False}
+                self.assertIsNone(M.monitor_due(st, "2026-12-26"))              # at most MONITORS_AT_ONCE
                 M._slots.clear()
                 st["agent_log"] = [{"agent": "monitor", "at": "2026-12-26T01:00:00+00:00"}] * 500
                 self.assertEqual(M.monitor_due(st, "2026-12-26")["name"], "ens_a")   # no cap

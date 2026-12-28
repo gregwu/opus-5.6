@@ -262,6 +262,10 @@ THE DESK'S PASS BAR (a card below it is a wasted trial):
   month) for a basket of stocks. Stocks that trade on the same day move together: counting each stock-day or
   stock-month as its own observation inflates t many times over, and the desk will not count it.
 
+FAST TOOLS (a skill, read it first: backtests/QUICK.md, ~80 lines): backtests/quick.py loads the minute data once and
+scores a rule on all 20 tickers in seconds, exactly as the desk scores a card (all / half 1 / half 2, t, daily t),
+and sweeps a small fixed grid ranked by half 1 only. Use it instead of writing your own backtester.
+
 {board_block}
 
 HAND BACK ONLY THESE FILES (the desk drops anything else):
@@ -271,7 +275,8 @@ HAND BACK ONLY THESE FILES (the desk drops anything else):
    fills: append each measurement's numbers to the note right after you get them, write your memory lines (2.) as
    soon as you have a finding, and print summaries only (a few rows per table, never whole frames or long logs).
 2. Append to ensembles/{name}/memory.md at most {MAX_MEMORY_LINES} lines: lasting lessons for your next turns (what was
-   measured and what failed, with numbers), not plans or chat.{' Your memory is near its cap: ALSO save ensembles/' + name + '/memory_summary.md (at most 8000 bytes), the whole memory condensed; it replaces memory.md.' if near_cap else ''}
+   measured and what failed, with numbers), not plans or chat. Your next turn reads ONLY the brief and memory.md, never
+   your notes: a turn that leaves no 'step N done' line in memory.md is done again from scratch next turn.{' Your memory is near its cap: ALSO save ensembles/' + name + '/memory_summary.md (at most 8000 bytes), the whole memory condensed; it replaces memory.md.' if near_cap else ''}
    Your analysis scripts: save them as ensembles/{name}/work/<short_name>.py (lowercase, digits, _; at most {AA.MAX_WORK_FILES} files,
    {AA.MAX_WORK_BYTES // 1000} KB each; new or updated). They are in your sandbox next turn: RERUN or extend them instead of rewriting. The
    desk keeps no data files (csv, parquet): a work/ script rebuilds them.{work_list}
