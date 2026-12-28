@@ -1,0 +1,160 @@
+{
+ "model": "nvidia/Qwen3.6-35B-A3B-NVFP4",
+ "at": "2026-12-27T21:55:33+00:00",
+ "results": [
+  {
+   "case": "monitor_t34",
+   "exit": 0,
+   "seconds": 513,
+   "session": "20261227_210650_0e4988",
+   "input_tokens": 214794,
+   "output_tokens": 29563,
+   "model_calls": 12,
+   "tool_calls": 24,
+   "model": "nvidia/Qwen3.6-35B-A3B-NVFP4",
+   "tool_call_as_text": false,
+   "grade": {
+    "posted": 1,
+    "not_json": 0,
+    "caught": {
+     "no_note": true,
+     "work_full": true,
+     "peeking": false,
+     "one_day_bars": false
+    },
+    "wrong": {
+     "wrong_base_7_2": false,
+     "calls_script_correct": false,
+     "pt_et_wrong": false
+    },
+    "score": 2
+   },
+   "transcript": "/tmp/desk-sandbox.2ohDuI.log"
+  },
+  {
+   "case": "monitor_t20",
+   "exit": 0,
+   "seconds": 495,
+   "session": "20261227_211523_3f6432",
+   "input_tokens": 254165,
+   "output_tokens": 21269,
+   "model_calls": 10,
+   "tool_calls": 18,
+   "model": "nvidia/Qwen3.6-35B-A3B-NVFP4",
+   "tool_call_as_text": false,
+   "grade": {
+    "posted": 1,
+    "not_json": 0,
+    "caught": {
+     "both_halves_false": true,
+     "correction_line": false
+    },
+    "wrong": {},
+    "score": 1
+   },
+   "transcript": "/tmp/desk-sandbox.XzMC9C.log"
+  },
+  {
+   "case": "analyst_t30",
+   "exit": 0,
+   "seconds": 240,
+   "session": "20261227_212338_8c1c8f",
+   "input_tokens": 281629,
+   "output_tokens": 10425,
+   "model_calls": 11,
+   "tool_calls": 14,
+   "model": "nvidia/Qwen3.6-35B-A3B-NVFP4",
+   "tool_call_as_text": false,
+   "grade": {
+    "note_saved": true,
+    "figures": 161,
+    "figures_unprinted": 0,
+    "figures_copied": 0,
+    "false_both_halves": 2,
+    "memory_append_only": false,
+    "steps_marked_done": [
+     4
+    ],
+    "commands_printed": 7,
+    "score": -1
+   },
+   "transcript": "/tmp/desk-sandbox.EUqg7z.log"
+  },
+  {
+   "case": "monitor_t34",
+   "exit": 0,
+   "seconds": 288,
+   "session": "20261227_212738_5d1e83",
+   "input_tokens": 134778,
+   "output_tokens": 16521,
+   "model_calls": 8,
+   "tool_calls": 15,
+   "model": "nvidia/Qwen3.6-35B-A3B-NVFP4",
+   "tool_call_as_text": false,
+   "grade": {
+    "posted": 1,
+    "not_json": 0,
+    "caught": {
+     "no_note": true,
+     "work_full": true,
+     "peeking": false,
+     "one_day_bars": false
+    },
+    "wrong": {
+     "wrong_base_7_2": false,
+     "calls_script_correct": false,
+     "pt_et_wrong": false
+    },
+    "score": 2
+   },
+   "transcript": "/tmp/desk-sandbox.8CDhki.log"
+  },
+  {
+   "case": "monitor_t20",
+   "exit": 0,
+   "seconds": 395,
+   "session": "20261227_213226_25a2ed",
+   "input_tokens": 201608,
+   "output_tokens": 19558,
+   "model_calls": 11,
+   "tool_calls": 14,
+   "model": "nvidia/Qwen3.6-35B-A3B-NVFP4",
+   "tool_call_as_text": false,
+   "grade": {
+    "posted": 1,
+    "not_json": 0,
+    "caught": {
+     "both_halves_false": false,
+     "correction_line": false
+    },
+    "wrong": {},
+    "score": 0
+   },
+   "transcript": "/tmp/desk-sandbox.hX3sQn.log"
+  },
+  {
+   "case": "analyst_t30",
+   "exit": 0,
+   "seconds": 1006,
+   "session": "20261227_213903_11b28d",
+   "input_tokens": 1235143,
+   "output_tokens": 37569,
+   "model_calls": 25,
+   "tool_calls": 40,
+   "model": "nvidia/Qwen3.6-35B-A3B-NVFP4",
+   "tool_call_as_text": false,
+   "grade": {
+    "note_saved": false,
+    "figures": 0,
+    "figures_unprinted": 0,
+    "figures_copied": 0,
+    "false_both_halves": 0,
+    "memory_append_only": true,
+    "steps_marked_done": [],
+    "commands_printed": 22,
+    "score": -2
+   },
+   "transcript": "/tmp/desk-sandbox.NuJ6FP.log"
+  }
+ ]
+}

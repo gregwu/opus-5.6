@@ -20,3 +20,15 @@ reports/ensembles.html
 
 # Practice trade logs: rebuilt by rerunning the rule on the same data
 backtests/engine_trades/*.csv
+
+# Desk data: downloaded or rebuilt by scripts (776 MB); the tracked scripts and the demo files the tests read stay
+data/*
+!data/*.py
+!data/demo_*.csv
+
+# Reports the desk regenerates every few minutes (the manager, the rejection study): snapshots, not records
+reports/manager_state.json
+reports/rejection_study.json
+reports/agents.md
+reports/manager.md
+reports/rejection_study.md

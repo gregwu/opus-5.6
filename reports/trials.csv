@@ -119,3 +119,24 @@ trial,timestamp_utc,idea,area,by,verdict,notes
 118,2026-12-26T20:24:33Z,"premarket_div_macd_cross__1m_8_21_5_either (practice, desk manager)",new ideas,manager,REJECT,"MANAGER practice on data/minute_sip: practice trades=48070 t=-80.42 bar=3.00 daily t=-33.53 win=20% mean net=-0.200% days=1125 symbols=20 (1m bars, 20 tickers)"
 119,2026-12-26T20:24:33Z,"premarket_div_macd_cross__1m_5_34_5_rsi (practice, desk manager)",new ideas,manager,REJECT,"MANAGER practice on data/minute_sip: practice trades=43810 t=-81.23 bar=3.00 daily t=-31.50 win=18% mean net=-0.200% days=1096 symbols=20 (1m bars, 20 tickers)"
 120,2026-12-26T20:24:33Z,"premarket_div_macd_cross__1m_5_34_5_macd (practice, desk manager)",new ideas,manager,REJECT,"MANAGER practice on data/minute_sip: practice trades=36568 t=-76.46 bar=3.00 daily t=-29.66 win=18% mean net=-0.201% days=1032 symbols=20 (1m bars, 20 tickers)"
+121,2026-12-27T11:42:39Z,"soxl_rth_momentum (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/SOXL_1h_rth.csv: practice trades=265 t=-0.10 bar=3.00
+122,2026-12-27T11:44:07Z,"eth_funding_squeeze (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/ETHUSDT_1h_funding.csv: practice trades=377 t=-0.14 bar=3.00
+123,2026-12-27T11:45:10Z,"eth_funding_momentum (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/ETHUSDT_1h_funding.csv: practice trades=524 t=-0.12 bar=3.00
+124,2026-12-27T11:50:59Z,"soxx_daily_reversion (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/SOXL_SOXX_1d.csv: practice trades=989 t=1.05 bar=3.00
+125,2026-12-27T11:51:09Z,"soxl_rth_opening_drive (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/SOXL_1h_rth.csv: practice trades=612 t=0.11 bar=3.00
+126,2026-12-27T12:02:35Z,"soxl_levy_decay_snap (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/SOXL_1h_rth.csv: practice trades=203 t=-1.48 bar=3.00
+127,2026-12-27T12:06:27Z,"soxl_volume_snap (practice, desk manager)",new ideas,manager,REJECT,"MANAGER practice on data/SOXL_1h_rth.csv: REJECT, the signal changes when future rows are removed (peeks)"
+128,2026-12-27T12:09:15Z,"eth_daily_oversold_reversal (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/ETHUSDT_1h.csv: practice trades=103 t=-0.69 bar=3.00
+129,2026-12-27T12:09:36Z,"eth_funding_reversal (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/ETHUSDT_1h_funding.csv: practice trades=1351 t=-1.84 bar=3.00
+130,2026-12-27T12:11:35Z,"soxl_down_day_rebal (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/SOXL_1h_rth.csv: practice trades=344 t=2.57 bar=3.00
+131,2026-12-27T12:15:34Z,"eth_funding_snapback (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/ETHUSDT_1h_funding.csv: practice trades=417 t=-0.63 bar=3.00
+132,2026-12-27T12:19:21Z,"soxl_rth_gap_fill (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/SOXL_1h_rth.csv: practice trades=396 t=-0.10 bar=3.00
+133,2026-12-27T13:02:12Z,"eth_liquidity_vacuum_snap (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/ETHUSDT_1h.csv: practice trades=50 t=1.19 bar=3.00
+134,2026-12-27T13:03:59Z,"eth_whale_stake_supply_shock (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/ETHUSDT_1h.csv: practice trades=18 t=-0.07 bar=3.00
+135,2026-12-27T14:06:06Z,"eth_volume_exhaustion (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/ETHUSDT_1h.csv: practice trades=200 t=-1.42 bar=3.00
+136,2026-12-27T14:15:56Z,"soxl_open_reversal (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/SOXL_1h_rth.csv: practice trades=189 t=0.18 bar=3.00
+137,2026-12-27T20:39:38Z,"eth_post_event_vacuum_snap (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/ETHUSDT_1h.csv: practice trades=4 t=0.28 bar=3.00
+138,2026-12-27T20:59:32Z,"eth_post_hedge_unwind (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/ETHUSDT_1h.csv: practice trades=84 t=0.86 bar=3.00
+139,2026-12-28T02:26:48Z,"soxl_relative_snap (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/SOXL_SOXX_1d.csv: practice trades=1101 t=1.97 bar=3.00
+140,2026-12-28T02:29:47Z,"eth_funding_flip_trend (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/ETHUSDT_1h_funding.csv: practice trades=8 t=-1.17 bar=3.00
+141,2026-12-28T02:51:12Z,"soxl_weekly_close_reversal (practice, desk manager)",new ideas,manager,REJECT,MANAGER practice on data/SOXL_1h_rth.csv: practice trades=88 t=0.83 bar=3.00
