@@ -321,11 +321,13 @@ def running_now(now, state, procs, fill_lock_pid_alive, fill_log, typical=None, 
 
 
 RUN_START, RUN_END = "<!--running-->", "<!--/running-->"
-# Re-fetches this same page every 15 s and swaps in only the Running now section, so it stays current
-# between full rebuilds (the desk manager rewrites that section every minute) without a page reload.
+# Re-fetches this same page every 15 s and swaps in the sections that change between full reloads (the meta refresh
+# is 5 minutes): the warnings (blockers appear and clear as the manager reports), Health, Machine and Running now.
+LIVE_IDS = ("gen", "attention", "health", "machine", "running")
 LIVE_JS = ("<script>setInterval(async()=>{try{const r=await fetch(location.href.split('#')[0],{cache:'no-store'});"
            "if(!r.ok)return;const d=new DOMParser().parseFromString(await r.text(),'text/html');"
-           "const n=d.getElementById('running'),o=document.getElementById('running');if(n&&o)o.replaceWith(n)}catch(e){}},15000)</script>")
+           "for(const id of " + json.dumps(list(LIVE_IDS)) + "){const n=d.getElementById(id),o=document.getElementById(id);"
+           "if(n&&o)o.replaceWith(n)}}catch(e){}},15000)</script>")
 
 
 # what the desk is doing -> boxes of opus/system-flow.html (its NODES ids), so the chart can light them up
@@ -772,7 +774,7 @@ def build(now):
         warnings.append(f"Resource watch: {m_state} (see Machine)")
     hrows.append(["Resource watch (memory, heat, disk)", badge(m_state), "", "every 10 s (2 s when memory is low)",
                   '<code><a href="#machine">Machine section</a></code>'])
-    out.append("<h2>Health</h2>" + table(["Part", "Status", "Last run", "Expected by", "Last outcome"], hrows))
+    out.append("<section id=health><h2>Health</h2>" + table(["Part", "Status", "Last run", "Expected by", "Last outcome"], hrows) + "</section>")
     out.append(mach)  # also refreshed every minute with Running now (--running)
 
     out.append(running_section(now))  # also refreshed every minute by the desk manager (--running)
@@ -907,8 +909,8 @@ def build(now):
     out.append("<h2>Local agent runs</h2>" + table(["Started", "Role", "Model", "Result", "Took", "Files changed",
                                                     "Transcript"], ab))
 
-    warn = ("<div class=w><b>Needs attention</b><ul>" + "".join(f"<li>{E(w)}</li>" for w in warnings) + "</ul></div>"
-            if warnings else "<div class=ok>All scheduled parts ran on time.</div>")
+    warn = ("<div id=attention class=w><b>Needs attention</b><ul>" + "".join(f"<li>{E(w)}</li>" for w in warnings) + "</ul></div>"
+            if warnings else "<div id=attention class=ok>All scheduled parts ran on time.</div>")
     # black theme, to sit inside the rustish dashboard (#0d0d0d page, like its own background)
     css = ("html{color-scheme:dark;background:#0d0d0d}"
            "body{font:14px/1.45 system-ui,sans-serif;max-width:1100px;margin:24px auto;padding:0 16px;"
@@ -929,7 +931,7 @@ def build(now):
            ".mt i.pk{background:#e6edf3;opacity:.55;height:8px;top:0}")
     return (f"<!doctype html><html><head><meta charset=utf-8><meta http-equiv=refresh content=300>"
             f"<title>Desk status</title><style>{css}</style></head><body><h1>Desk status</h1>"
-            f"<p class=m>Generated {fmt(now)} · paper trading only · read-only page · <a href=flow>system flow diagram</a></p>{warn}{''.join(out)}{LIVE_JS}</body></html>")
+            f"<p id=gen class=m>Generated {fmt(now)} · paper trading only · read-only page · <a href=flow>system flow diagram</a></p>{warn}{''.join(out)}{LIVE_JS}</body></html>")
 
 
 def main(argv=None):

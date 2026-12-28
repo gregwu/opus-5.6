@@ -1787,6 +1787,14 @@ class TestStatusPage(unittest.TestCase):
     def t(self, s):
         return dt.datetime.fromisoformat(s).replace(tzinfo=self.U)
 
+    def test_live_sections_have_one_id_each(self):
+        # the page's script swaps these by id every 15 s: each must be in the real page exactly once
+        import re
+        page = SP.build(dt.datetime.now(self.U))
+        for i in SP.LIVE_IDS:
+            self.assertEqual(len(re.findall(rf"\bid={i}\b", page)), 1, i)
+            self.assertIn(f'"{i}"', SP.LIVE_JS)
+
     def test_last_expected_slot(self):
         self.assertEqual(SP.last_expected(self.t("2026-12-24 16:00"), self.SOXL), self.t("2026-12-24 15:35"))
         self.assertEqual(SP.last_expected(self.t("2026-12-24 15:40"), self.SOXL), self.t("2026-12-24 14:35"))  # grace
