@@ -1,0 +1,13 @@
+# Idea card
+
+- **Rule (ONE sentence):** When ETHUSDT's hourly 24-hour rolling average trading volume exceeds 150% of its 48-hour rolling average volume AND the 24-hour price change is positive, buy ETHUSDT at the open of the next hourly bar and sell at the open 48 hours later.
+- **Rule name:** eth_liquidity_vacuum_snap
+- **Shape:** trend
+- **Who is forced to trade:** Market makers who withdrew limit orders during the preceding selloff (thin order book) must refill their quotes when the rebound begins, and their residual selling pressure from the prior drawdown gradually absorbs. Intraday momentum traders and CTAs that fire on volume-breakouts must enter positions, amplifying the initial move. The liquidity vacuum — fewer orders near the market price during heavier trading — means each subsequent buy order moves price further than normal, creating continuation pressure. This is the mechanic CoinDesk reported from Kaiko data during BTC's Dec 25 rebound: "heavier trading and fewer orders near the market price."
+- **Data that tests it:** data/ETHUSDT_1h.csv (hourly bars with price and volume). The 24-hour rolling average volume and price change are computed from prior bars only; the signal fires on the current bar's data but the entry is at the open of the next bar.
+- **Sources:** https://www.coindesk.com/markets/2026/12/26/bitcoin-s-santa-rally-reputation-is-mostly-a-myth-an-11-year-review-finds (Kaiko data shows rebound came with heavier trading and fewer orders near market price), https://www.coindesk.com/markets/2026/12/25/bitcoin-climbs-toward-usd50-000-as-oil-slides-and-tech-stocks-bounce (BTC +5% on Christmas Day geopolitical de-escalation), https://www.coindesk.com/markets/2026/12/24/bitcoin-coils-in-a-tight-triangle-after-its-plunge-from-usd60-000-here-s-what-happens-next (BTC's plunge from $60k and tight triangle)
+- **Caveats:** This rule targets the specific liquidity-vacuum mechanic described in Kaiko's data — not just any volume spike. The 150% threshold targets abnormally heavy volume relative to the preceding 48 hours. The 24-hour hold window is designed to capture the continuation through the order-book refill phase. This would not fire in normal high-volume days; it fires when volume is extreme AND price is rising, indicating the vacuum is being filled from the buy side. The ETH-USDT perpetual market on Binance may behave differently than BTC during liquidity vacuums.
+- **Trial #:** not tested
+- **Practice:** not tested
+- **Exam (after 2026-11-01):** not tested
+- **Skeptic verdict:** not tested
