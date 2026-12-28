@@ -11,7 +11,7 @@ FAST_SAMPLE seconds, it projects the trend of the last TREND_SECONDS, and it rec
 
 The brake (the desk only; vLLM, rustish and everything else are never touched):
   - free memory under HOLD_GB, or falling fast enough to cross HOLD_GB within a minute, memory stalls over
-    PSI_HOLD, disk under DISK_HOLD_GB, or a temperature at TEMP_HOLD: it writes logs/RESOURCE_HOLD (the desk
+    PSI_HOLD for PSI_SECONDS in a row (or at once over PSI_SEVERE), disk under DISK_HOLD_GB, or a temperature at TEMP_HOLD: it writes logs/RESOURCE_HOLD (the desk
     manager then starts no agent and no scoring) and tells the human on the board;
   - under KILL_GB, or under FAST_GB and falling fast enough to cross KILL_GB within KILL_AHEAD seconds, it also stops the desk's work:
     SIGTERM to scripts/local_agent.sh (the manager does not count a stopped run as a try) and docker kill for the
@@ -38,7 +38,10 @@ DESK_IMAGE = os.environ.get("DESK_SANDBOX_IMAGE", "desk-sandbox:py312")
 HOLD_GB = 12           # free (MemAvailable) below this: hold the desk
 CLEAR_GB = 20          # ... and above this for CLEAR_SAMPLES samples in a row: release it
 KILL_GB = 6            # below this: also stop the desk's running agents
-PSI_HOLD = 10.0        # memory 'full' stall, % of the last 10 s
+PSI_HOLD = 10.0        # memory 'full' stall, % of the last 10 s ...
+PSI_SECONDS = 30       # ... held only once it has stayed over PSI_HOLD this long (2026-12-28: 66 of 88 bursts were
+                       # shorter, with 35 GB free: the kernel compacting memory, not the desk; each held the desk minutes)
+PSI_SEVERE = 80.0      # ... or at once at this much: thrashing, the kind of stall that can come before a freeze
 TEMP_HOLD = 95         # degrees C, GPU or any thermal zone (their critical trip point is 104 C)
 TEMP_CLEAR = 88        # ... and a hold clears only below this (hysteresis: busy, the hottest zone runs 85-95 C)
 DISK_HOLD_GB = 50      # free on / (repo, /tmp sandboxes, Docker) below this: hold the desk
@@ -210,8 +213,13 @@ def decide(s, state):
             reasons.append(f"at {-slope * 60:.1f} GB/min free memory would be under {KILL_GB} GB within"
                            f" {KILL_AHEAD} s")
     recent = ([x for x in recent if t - x[0] <= TREND_SECONDS] + [(t, s["avail_gb"])]) if t is not None else []
-    if (s.get("psi_mem") or {}).get("full", 0) > PSI_HOLD:
-        reasons.append(f"memory stalls {s['psi_mem']['full']:.0f}% of the last 10 s")
+    full = (s.get("psi_mem") or {}).get("full", 0)
+    stall_since = (state.get("stall_since") if state.get("stall_since") is not None else t) if full > PSI_HOLD else None
+    if full > PSI_HOLD:
+        lasted = 0 if t is None or stall_since is None else t - stall_since
+        if full >= PSI_SEVERE or t is None or lasted >= PSI_SECONDS:   # no clock (a single sample): as before, hold
+            reasons.append(f"memory stalls {full:.0f}% of the last 10 s"
+                           + (f", over {PSI_HOLD:.0f}% for {lasted:.0f} s" if lasted >= PSI_SECONDS else ""))
     temps = [t for t in ((s.get("gpu") or {}).get("temp"), s.get("thermal_max")) if t is not None]
     if temps and max(temps) >= TEMP_HOLD:
         reasons.append(f"{max(temps):.0f} C (hold at {TEMP_HOLD})")
@@ -219,15 +227,17 @@ def decide(s, state):
         reasons.append(f"only {s['disk_free_gb']:.0f} GB disk free (hold under {DISK_HOLD_GB})")
     held, healthy, since = state.get("held"), state.get("healthy", 0), state.get("healthy_since")
     if reasons:
-        return "; ".join(reasons), kill, {"held": "; ".join(reasons), "healthy": 0, "recent": recent}
+        return "; ".join(reasons), kill, {"held": "; ".join(reasons), "healthy": 0, "recent": recent,
+                                          "stall_since": stall_since}
     if held:
         ok = s["avail_gb"] > CLEAR_GB and (not temps or max(temps) < TEMP_CLEAR)
         healthy = healthy + 1 if ok else 0
         since = (since if since is not None else t) if ok else None
         lasted = t is None or since is None or t - since >= CLEAR_SECONDS
         if healthy < CLEAR_SAMPLES or not lasted:
-            return held, False, {"held": held, "healthy": healthy, "healthy_since": since, "recent": recent}
-    return None, False, {"held": None, "healthy": 0, "recent": recent}
+            return held, False, {"held": held, "healthy": healthy, "healthy_since": since, "recent": recent,
+                                 "stall_since": stall_since}
+    return None, False, {"held": None, "healthy": 0, "recent": recent, "stall_since": stall_since}
 
 
 def agent_pids():

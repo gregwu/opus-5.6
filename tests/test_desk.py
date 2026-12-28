@@ -738,32 +738,60 @@ class TestBoardChat(unittest.TestCase):
 
 
     def test_pause_and_resume_the_desk(self):
-        import threading, urllib.request, urllib.error
+        import threading, urllib.request, urllib.error, urllib.parse
         from http.server import ThreadingHTTPServer
         pause = os.path.join(self.root, "logs", "MANAGER_PAUSE")
-        self.assertFalse(self.chat.desk(self.root)["paused"])
+        refreshed = []
         srv = ThreadingHTTPServer(("127.0.0.1", 0), None)
         port = srv.server_address[1]
-        srv.RequestHandlerClass = self.chat.make_handler("tok", port, self.root)
+        srv.RequestHandlerClass = self.chat.make_handler("tok", port, self.root, key="k3y", refresh=lambda: refreshed.append(1))
         threading.Thread(target=srv.serve_forever, daemon=True).start()
+        lan = {"Host": f"10.0.1.34:{port}"}
 
-        def post(data, token="tok"):
-            r = urllib.request.Request(f"http://127.0.0.1:{port}/api/pause", json.dumps(data).encode(),
-                                       {"Content-Type": "application/json", "X-Board-Token": token})
+        def post(form, headers=lan):
+            r = urllib.request.Request(f"http://127.0.0.1:{port}/api/desk", urllib.parse.urlencode(form).encode(), headers)
             try:
-                return urllib.request.urlopen(r).status
+                with urllib.request.urlopen(r) as resp:
+                    return resp.status, resp.headers.get("Access-Control-Allow-Origin")
             except urllib.error.HTTPError as e:
-                return e.code
+                return e.code, e.headers.get("Access-Control-Allow-Origin")
         try:
-            self.assertEqual(post({"pause": True}, token="nope"), 403)
+            self.assertEqual(post({"key": "nope", "pause": "1"}), (403, "*"))
             self.assertFalse(os.path.exists(pause))
-            self.assertEqual(post({"pause": "yes"}), 400)
-            self.assertEqual(post({"pause": True}), 200)
+            self.assertEqual(post({"key": "k3y", "pause": "yes"})[0], 400)
+            self.assertEqual(post({"key": "k3y", "pause": "1"}), (200, "*"))   # the status page reads the answer
             self.assertTrue(os.path.exists(pause))
-            self.assertTrue(self.chat.state(self.root)["desk_state"]["paused"])
-            self.assertEqual(post({"pause": False}), 200)
+            self.assertEqual(post({"pause": "0"}, {"Host": f"localhost:{port}"})[0], 200)   # this machine: no key needed
             self.assertFalse(os.path.exists(pause))
-            self.assertEqual(post({"pause": False}), 200)   # already running: fine
+            self.assertEqual(len(refreshed), 2)                                  # the status page rebuilt each time
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_embedded_chat_carries_the_key(self):
+        import threading, urllib.request, urllib.error
+        from http.server import ThreadingHTTPServer
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = srv.server_address[1]
+        srv.RequestHandlerClass = self.chat.make_handler("tok", port, self.root, key="k3y")
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        lan = {"Host": f"10.0.1.34:{port}"}
+
+        def get(path, headers):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers)) as r:
+                    return r.status, r.headers.get("Content-Security-Policy"), r.read().decode()
+            except urllib.error.HTTPError as e:
+                return e.code, None, ""
+        try:
+            code, csp, body = get("/?key=k3y&embed=1", lan)
+            self.assertEqual(code, 200)
+            self.assertIn('KEY="k3y"', body)
+            self.assertNotIn("frame-ancestors", csp)                              # framable only this way
+            self.assertEqual(get("/?key=bad&embed=1", lan)[0], 401)
+            self.assertEqual(get("/api/state", {**lan, "X-Board-Key": "k3y"})[0], 200)   # no cookie in a frame
+            self.assertEqual(get("/api/state", {**lan, "X-Board-Key": "bad"})[0], 403)
+            self.assertIn("frame-ancestors 'none'", get("/", {"Host": f"localhost:{port}"})[1])
         finally:
             srv.shutdown()
             srv.server_close()
@@ -775,9 +803,9 @@ class TestBoardChat(unittest.TestCase):
         kf = os.path.join(self.root, "board-chat.key")
         with mock.patch.object(SP, "CHAT_KEY_FILE", kf):
             html = SP.board_section(self.root)   # one open question from setUp; no key file yet
-            self.assertIn(f'href="http://127.0.0.1:{SP.CHAT_PORT}/#open"', html)
+            self.assertIn(f'href="http://{SP.CHAT_HOST}:{SP.CHAT_PORT}/#open"', html)
             open(kf, "w").write("abcDEF123_-xyz\n")
-            self.assertIn(f'href="http://127.0.0.1:{SP.CHAT_PORT}/?key=abcDEF123_-xyz#open"', SP.board_section(self.root))
+            self.assertIn(f'href="http://{SP.CHAT_HOST}:{SP.CHAT_PORT}/?key=abcDEF123_-xyz#open"', SP.board_section(self.root))
             open(kf, "w").write("<script>\n")   # never written into the page
             self.assertNotIn("key=", SP.board_section(self.root))
         self.assertIn("--exclude='reports/status.html'", open(os.path.join(ROOT, "scripts", "local_agent.sh")).read())
@@ -1130,7 +1158,8 @@ class TestEngineIdeas(unittest.TestCase):
         from unittest import mock
         import desk_manager as M
         for p in (mock.patch.object(M, "focus", lambda: []),
-                  mock.patch.object(M, "PAUSE", os.path.join(tempfile.gettempdir(), "no-such-desk-pause"))):
+                  mock.patch.object(M, "PAUSE", os.path.join(tempfile.gettempdir(), "no-such-desk-pause")),
+                  mock.patch.object(M, "RESOURCE_HOLD", os.path.join(tempfile.gettempdir(), "no-such-desk-hold"))):  # a live hold must not fail tests
             p.start()
             self.addCleanup(p.stop)
 
@@ -1793,6 +1822,25 @@ class TestEngineIdeas(unittest.TestCase):
         self.assertIn("over its 60-minute limit", warn)
         cur["since"] = "2026-12-25T23:00:00+00:00"
         self.assertEqual(SP.manager_health(now, fresh, "active", cur), ("OK", None))
+
+    def test_desk_flags_follow_hold_and_pause(self):
+        import status_page as SP
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "logs"))
+            self.assertEqual(SP.desk_flags(d), "<!--desk-flags held=0 paused=0-->")
+            open(os.path.join(d, "logs", "RESOURCE_HOLD"), "w").write("memory stalls")
+            open(os.path.join(d, "logs", "MANAGER_PAUSE"), "w").write("")
+            self.assertEqual(SP.desk_flags(d), "<!--desk-flags held=1 paused=1-->")   # a page built before differs: rebuilt
+
+    def test_tabs_group_every_section(self):
+        import status_page as SP
+        page = SP.tabify(["<section id=health><h2>Health</h2>h</section>", "<h2>Research loop</h2>r", "<h3>Latest trials</h3>t",
+                          "<h2>Board</h2>b", "<h2>Something new</h2>n"], {"board": " <span class=qn>2</span>"})
+        panel = lambda k: page.split(f"id=tab-{k}>")[1].split("<div class=panel")[0]
+        self.assertIn("Health", panel("overview"))
+        self.assertIn("Latest trials", panel("research"))                # an h3 stays with its section
+        self.assertIn("Something new", panel("runs"))                     # unknown: last tab, never lost
+        self.assertIn('href="#board">Board <span class=qn>2</span>', page)
 
     def test_running_section_splices_in_place(self):
         import status_page as SP
@@ -2969,6 +3017,22 @@ class TestResourceWatch(unittest.TestCase):
         self.assertIn("stalls", RW.decide(self.s(50, full=RW.PSI_HOLD + 1), st)[0])
         self.assertIn("GB disk free", RW.decide(dict(self.s(50), disk_free_gb=RW.DISK_HOLD_GB - 1), st)[0])
         self.assertIsNone(RW.decide(dict(self.s(50), disk_free_gb=None), st)[0])   # not read: no hold
+
+    def test_short_stall_bursts_do_not_hold(self):
+        RW, st = self.RW, {"held": None, "healthy": 0}
+        def at(t, full, st):
+            return RW.decide(dict(self.s(40, full=full), t=t), st)
+        reason, _, st = at(0, RW.PSI_HOLD + 5, st)
+        self.assertIsNone(reason)                                        # a burst starts: not yet
+        reason, _, st = at(RW.PSI_SECONDS - 10, RW.PSI_HOLD + 5, st)
+        self.assertIsNone(reason)
+        reason, _, st = at(RW.PSI_SECONDS - 5, 1.0, st)                  # it ended: the clock resets
+        self.assertIsNone(st["stall_since"])
+        for t in range(100, 100 + RW.PSI_SECONDS + 10, 10):              # a sustained one holds after PSI_SECONDS
+            reason, _, st = at(t, RW.PSI_HOLD + 5, st)
+        self.assertIn(f"for {RW.PSI_SECONDS} s", reason)
+        reason, _, st = at(500, RW.PSI_SEVERE, {"held": None, "healthy": 0})
+        self.assertIn("stalls", reason)                                  # thrashing holds at once
 
     def test_falling_memory_holds_and_stops_early(self):
         RW = self.RW

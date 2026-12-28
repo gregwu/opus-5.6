@@ -562,6 +562,15 @@ def splice_section(page, start, end, section):
     return page[:i] + section + page[j + len(end):]
 
 
+def desk_flags(root=None):
+    """The hold and pause state the whole page depends on (Needs attention, Health): when it changes, the minute
+    refresh rebuilds the page instead of splicing two sections, so a cleared hold doesn't show HELD for 10 minutes."""
+    root = root or ROOT
+    held = int(os.path.exists(os.path.join(root, "logs", "RESOURCE_HOLD")))
+    paused = int(os.path.exists(os.path.join(root, "logs", "MANAGER_PAUSE")))
+    return f"<!--desk-flags held={held} paused={paused}-->"
+
+
 def write_page(out, make):
     """make(old_page_or_None) -> new page. Locked so the minute splice and the 10-minute rebuild never
     overwrite each other with a stale copy; atomic so the page is never half-written."""
@@ -700,11 +709,7 @@ def ensembles_section(root, ideas):
 
 CHAT_PORT = 8766   # scripts/board_chat.py (the board-chat service)
 CHAT_KEY_FILE = os.path.expanduser("~/.config/opus-desk/board-chat.key")   # its network access key (board_chat.py)
-# the chat link: the same machine the page came from (a Mac on the network, or through a tunnel), 127.0.0.1 for a file
-# (set on click, so it also holds for sections the page swaps in live)
-CHAT_JS = ("<script>document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a.chat');"
-           "if(a&&location.protocol.startsWith('http'))"
-           f"a.href=location.protocol+'//'+location.hostname+':{CHAT_PORT}/'+a.search+a.hash}},true)</script>")
+CHAT_HOST = "10.0.1.34"   # the desk machine on the home network: the chat link works the same from here or the Mac
 
 
 def chat_key(path=None):
@@ -718,10 +723,36 @@ def chat_key(path=None):
         return ""
 
 
+def chat_frame(key=None):
+    """The Chat tab: the board chat itself, loaded only when the tab is first opened (data-src)."""
+    key = chat_key() if key is None else key
+    if not key:
+        return (f"<p>The board chat's access key is missing ({E(CHAT_KEY_FILE)}): start the board-chat service, "
+                f"then this tab shows the chat.</p>")
+    src = f"http://{CHAT_HOST}:{CHAT_PORT}/?key={key}&amp;embed=1#open"
+    return (f'<iframe class=chatf title="Board chat" data-src="{src}" referrerpolicy=no-referrer></iframe>'
+            f"<p class=m>{chat_link('Open the chat in its own tab', 'open', key)}</p>")
+
+
+def desk_control(key=None):
+    """Pause / Resume for the desk manager, in the live-refreshed line under the title. It posts to the board chat's
+    /api/desk with the access key (the chat service writes or removes logs/MANAGER_PAUSE)."""
+    key = chat_key() if key is None else key
+    pause = os.path.join(ROOT, "logs", "MANAGER_PAUSE")
+    if os.path.exists(pause):
+        since = dt.datetime.fromtimestamp(os.path.getmtime(pause), UTC)
+        state, btn = f"<b class=pz>Desk paused</b> since {pt(since):%H:%M} PT", ("Resume desk", "0", " resume")
+    else:
+        state, btn = "Desk running", ("Pause desk", "1", "")
+    if not key:
+        return f" · {state}"
+    return f' · {state} <button class="deskbtn{btn[2]}" data-pause={btn[1]}>{btn[0]}</button>'
+
+
 def chat_link(text, view="", key=None):
     key = chat_key() if key is None else key
     q = f"?key={key}" if key else ""
-    return f'<a class=chat rel=noreferrer href="http://127.0.0.1:{CHAT_PORT}/{q}{"#" + view if view else ""}">{text}</a>'
+    return f'<a class=chat rel=noreferrer href="http://{CHAT_HOST}:{CHAT_PORT}/{q}{"#" + view if view else ""}">{text}</a>'
 
 
 def board_section(root, n=15):
@@ -745,6 +776,58 @@ def board_section(root, n=15):
     html_ += (table(["#", "At (PT)", "From", "To", "Topic", "Message"], [row(m) for m in msgs[::-1][:n]])
               if msgs else "<p>No messages yet. Post with <code>python scripts/board.py post --to all \"...\"</code></p>")
     return html_
+
+
+# The page's tabs: each section (an <h2>) goes to one tab; Needs attention stays above them, always in view.
+TABS = (("overview", "Status", ("Health", "Machine", "Running now")),
+        ("chat", "Chat", ()),
+        ("research", "Research", ("Research loop", "Ensembles")),
+        ("board", "Board", ("Board",)),
+        ("paper", "Paper &amp; Coach", ("SOXL paper account", "Coach")),
+        ("runs", "Agent runs", ("Local agent runs",)))
+DESK_JS = ("<script>document.addEventListener('click',async e=>{const b=e.target.closest&&e.target.closest('.deskbtn');"
+           "if(!b)return;const on=b.dataset.pause==='1';"
+           "if(on&&!confirm('Pause the desk? It starts nothing new; jobs already running finish first.'))return;"
+           "b.disabled=true;b.textContent=on?'Pausing…':'Resuming…';"
+           f"try{{const r=await fetch('http://{CHAT_HOST}:{CHAT_PORT}/api/desk',{{method:'POST',"
+           "body:new URLSearchParams({key:DESK_KEY,pause:on?'1':'0'})});const j=await r.json();"
+           "if(!r.ok)throw new Error(j.error||r.status);"
+           "b.textContent=j.paused?'Resume desk':'Pause desk';b.dataset.pause=j.paused?'0':'1';b.classList.toggle('resume',j.paused)}"
+           "catch(err){alert('Not changed: '+err.message+'. Is the board-chat service running?');b.textContent=on?'Pause desk':'Resume desk'}"
+           "finally{b.disabled=false}})</script>")
+
+
+TAB_JS = ("<script>(()=>{const ids=" + json.dumps([t[0] for t in TABS]) + ";"
+          # a hash that is not a tab (#machine, #ideas): open the tab that holds it, then scroll to it
+          "const tabOf=id=>{if(ids.includes(id))return id;const e=id&&document.getElementById(id),p=e&&e.closest('.panel');"
+          "if(p){setTimeout(()=>e.scrollIntoView(),0);return p.id.slice(4)}return null};"
+          "addEventListener('hashchange',()=>{const t=tabOf(location.hash.slice(1));if(t)show(t)});"
+          "const show=id=>{if(!ids.includes(id))id=ids[0];window.deskTab=id;"
+          "for(const f of document.querySelectorAll('#tab-'+id+' iframe[data-src]'))if(!f.src)f.src=f.dataset.src;"
+          "for(const t of ids){"
+          "document.getElementById('tab-'+t).hidden=t!==id;document.getElementById('tb-'+t).classList.toggle('on',t===id)}"
+          "try{localStorage.setItem('desk-tab',id)}catch(e){}};"
+          "for(const t of ids)document.getElementById('tb-'+t).onclick=e=>{e.preventDefault();"
+          "history.replaceState(null,'','#'+t);show(t)};"
+          "show(tabOf(location.hash.slice(1))||(()=>{try{return localStorage.getItem('desk-tab')}catch(e){return null}})());"
+          "setInterval(()=>{if(window.deskTab!=='chat')location.reload()},300000)})()</script>")
+
+
+def tabify(chunks, badges=None):
+    """The page body's sections grouped into TABS. A chunk with an <h2> starts its section; chunks without one (its
+    <h3> parts) stay with it. A section no tab names goes to the last tab, so nothing is ever lost. Pure."""
+    badges = badges or {}
+    where = {h: i for i, (_, _, hs) in enumerate(TABS) for h in hs}
+    groups, cur = [[] for _ in TABS], len(TABS) - 1
+    for c in chunks:
+        m = re.search(r"<h2[^>]*>(.*?)</h2>", c)
+        if m:
+            cur = where.get(re.sub("<[^>]+>", "", m.group(1)).strip(), len(TABS) - 1)
+        groups[cur].append(c)
+    groups[[k for k, _, _ in TABS].index("chat")].append(chat_frame())
+    nav = "".join(f'<a class=tab id=tb-{k} href="#{k}">{label}{badges.get(k, "")}</a>' for k, label, _ in TABS)
+    panels = "".join(f"<div class=panel id=tab-{k}>{''.join(g)}</div>" for (k, _, _), g in zip(TABS, groups))
+    return f"<nav class=tabs>{nav}</nav>{panels}{TAB_JS}"
 
 
 def build(now):
@@ -935,11 +1018,14 @@ def build(now):
     out.append("<h2>Local agent runs</h2>" + table(["Started", "Role", "Model", "Result", "Took", "Files changed",
                                                     "Transcript"], ab))
 
+    import board as B
+    nq = len(B.open_questions(ROOT))
+    badges = {"board": f" <span class=qn>{nq}</span>"} if nq else {}
     warn = ("<div id=attention class=w><b>Needs attention</b><ul>" + "".join(f"<li>{E(w)}</li>" for w in warnings) + "</ul></div>"
             if warnings else "<div id=attention class=ok>All scheduled parts ran on time.</div>")
     # black theme, to sit inside the rustish dashboard (#0d0d0d page, like its own background)
     css = ("html{color-scheme:dark;background:#0d0d0d}"
-           "body{font:14px/1.45 system-ui,sans-serif;max-width:1100px;margin:24px auto;padding:0 16px;"
+           "body{font:14px/1.45 system-ui,sans-serif;margin:24px 0;padding:0 24px;"
            "color:#e6edf3;background:#0d0d0d}a{color:#58a6ff}h1,h2,h3{color:#f0f6fc}"
            "table{border-collapse:collapse;width:100%;margin:6px 0 14px}th,td{border-bottom:1px solid #30363d;"
            "padding:5px 8px;text-align:left;vertical-align:top}th{background:#161b22;color:#c9d1d9}"
@@ -954,10 +1040,20 @@ def build(now):
            # Machine meters: a thin track, a rounded fill, 2px ticks for limits, a faint marker for today's worst
            ".mt{position:relative;height:8px;width:260px;max-width:100%;margin-top:6px;background:#21262d;border-radius:4px}"
            ".mf{height:100%;border-radius:4px}.mt i{position:absolute;top:-3px;width:2px;height:14px;margin-left:-1px}"
-           ".mt i.pk{background:#e6edf3;opacity:.55;height:8px;top:0}")
-    return (f"<!doctype html><html><head><meta charset=utf-8><meta http-equiv=refresh content=300>"
+           ".mt i.pk{background:#e6edf3;opacity:.55;height:8px;top:0}"
+           # tabs: a row of links under Needs attention; the open one underlined in the link blue
+           ".tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid #30363d;margin:18px 0 4px;position:sticky;top:0;"
+           "background:#0d0d0d;z-index:2}.tab{padding:8px 14px;color:#8b949e;text-decoration:none;border-bottom:2px solid transparent;"
+           "margin-bottom:-1px;font-weight:600}.tab:hover{color:#e6edf3}.tab.on{color:#f0f6fc;border-bottom-color:#58a6ff}"
+           ".qn{background:#b35900;color:#fff;border-radius:9px;padding:0 7px;font-size:12px;margin-left:4px}"
+           ".chatf{width:100%;height:78vh;border:1px solid #30363d;border-radius:8px;background:#18181a}"
+           ".pz{color:#f0883e}.deskbtn{margin-left:6px;font:inherit;font-size:13px;font-weight:600;border-radius:6px;"
+           "padding:3px 12px;cursor:pointer;border:1px solid #f0883e;background:none;color:#f0883e}"
+           ".deskbtn.resume{background:#1f6feb;border-color:#1f6feb;color:#fff}.deskbtn:disabled{opacity:.6}")
+    return (f"<!doctype html><html><head>{desk_flags()}<meta charset=utf-8>"
             f"<title>Desk status</title><style>{css}</style></head><body><h1>Desk status</h1>"
-            f"<p id=gen class=m>Generated {fmt(now)} · paper trading only · read-only page · <a href=flow>system flow diagram</a> · {chat_link('board chat')}</p>{warn}{''.join(out)}{LIVE_JS}{CHAT_JS}</body></html>")
+            f"<p id=gen class=m>Generated {fmt(now)} · paper trading only · read-only page · <a href=flow>system flow diagram</a> · {chat_link('board chat')}{desk_control()}</p>{warn}{tabify(out, badges)}"
+            f"<script>const DESK_KEY={json.dumps(chat_key())}</script>{DESK_JS}{LIVE_JS}</body></html>")
 
 
 def main(argv=None):
@@ -969,6 +1065,8 @@ def main(argv=None):
     if a.running:
         sec, mach = running_section(now), machine_section(now)
         def splice(old):
+            if old and desk_flags() not in old:   # the hold or the pause changed since the last full build
+                return None
             page = old and splice_running(old, sec)
             return page and splice_section(page, MACH_START, MACH_END, mach)
         write_page(a.out, lambda old: splice(old) or build(now))
