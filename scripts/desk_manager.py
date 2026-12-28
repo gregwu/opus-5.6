@@ -1230,12 +1230,13 @@ def hand_coded(st):
 
 
 def watch_hold(stop=lambda: _stop, every=5.0):
-    """Wake the main loop when the resource watch's hold clears: otherwise an idle desk waits up to TICK before it
-    starts work again and its blockers (reports/manager_state.json, the status page) keep showing the hold."""
-    held = os.path.exists(RESOURCE_HOLD)
+    """Wake the main loop when the resource watch's hold clears or the pause file goes (the board chat's Resume
+    button): otherwise an idle desk waits up to TICK before it starts work again and its blockers
+    (reports/manager_state.json, the status page) keep showing the hold."""
+    held = os.path.exists(RESOURCE_HOLD) or os.path.exists(PAUSE)
     while not stop():
         time.sleep(every)
-        now = os.path.exists(RESOURCE_HOLD)
+        now = os.path.exists(RESOURCE_HOLD) or os.path.exists(PAUSE)
         if held and not now:
             _wake.set()
         held = now

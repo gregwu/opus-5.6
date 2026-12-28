@@ -698,6 +698,32 @@ def ensembles_section(root, ideas):
             + table(["Ensemble", "Status", "Lead", "Turns", "Cards", "Best practice t", "Rejects in a row", "Last turn (PT)"], rows))
 
 
+CHAT_PORT = 8766   # scripts/board_chat.py (the board-chat service)
+CHAT_KEY_FILE = os.path.expanduser("~/.config/opus-desk/board-chat.key")   # its network access key (board_chat.py)
+# the chat link: the same machine the page came from (a Mac on the network, or through a tunnel), 127.0.0.1 for a file
+# (set on click, so it also holds for sections the page swaps in live)
+CHAT_JS = ("<script>document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a.chat');"
+           "if(a&&location.protocol.startsWith('http'))"
+           f"a.href=location.protocol+'//'+location.hostname+':{CHAT_PORT}/'+a.search+a.hash}},true)</script>")
+
+
+def chat_key(path=None):
+    """The chat's access key, or '' (read only: the chat service makes it). The key goes into the links, so the page
+    opens the chat from another machine in one click; reports/status.html is kept out of agent sandboxes for that."""
+    try:
+        with open(path or CHAT_KEY_FILE) as f:
+            k = f.read().strip()
+        return k if re.fullmatch(r"[A-Za-z0-9_\-]{8,200}", k) else ""
+    except OSError:
+        return ""
+
+
+def chat_link(text, view="", key=None):
+    key = chat_key() if key is None else key
+    q = f"?key={key}" if key else ""
+    return f'<a class=chat rel=noreferrer href="http://127.0.0.1:{CHAT_PORT}/{q}{"#" + view if view else ""}">{text}</a>'
+
+
 def board_section(root, n=15):
     """Open questions to you first, then the last n board messages (scripts/board.py). Desk facts vs agent claims."""
     import board
@@ -711,9 +737,9 @@ def board_section(root, n=15):
         return [f"#{m['id']}", E(pt_text(m["at"])), who, E(", ".join(m["to"])),
                 E(m["topic"]) + (f" re #{m['re']}" if m.get("re") else ""),
                 E(body if len(body) <= 300 else body[:299] + "…") + (f"<br>{refs}" if refs else "")]
-    html_ = "<h2>Board</h2>"
+    html_ = f"<h2>Board</h2><p class=m>{chat_link('Open the board chat')} to read conversations and answer.</p>"
     if q:
-        html_ += (f"<div class=w><b>{len(q)} question(s) for you</b>: answer with "
+        html_ += (f"<div class=w><b>{len(q)} question(s) for you</b>: answer in the {chat_link('board chat', 'open')}, or with "
                   f"<code>python scripts/board.py reply &lt;id&gt; \"...\"</code></div>"
                   + table(["#", "At (PT)", "From", "To", "Topic", "Message"], [row(m) for m in q]))
     html_ += (table(["#", "At (PT)", "From", "To", "Topic", "Message"], [row(m) for m in msgs[::-1][:n]])
@@ -931,7 +957,7 @@ def build(now):
            ".mt i.pk{background:#e6edf3;opacity:.55;height:8px;top:0}")
     return (f"<!doctype html><html><head><meta charset=utf-8><meta http-equiv=refresh content=300>"
             f"<title>Desk status</title><style>{css}</style></head><body><h1>Desk status</h1>"
-            f"<p id=gen class=m>Generated {fmt(now)} · paper trading only · read-only page · <a href=flow>system flow diagram</a></p>{warn}{''.join(out)}{LIVE_JS}</body></html>")
+            f"<p id=gen class=m>Generated {fmt(now)} · paper trading only · read-only page · <a href=flow>system flow diagram</a> · {chat_link('board chat')}</p>{warn}{''.join(out)}{LIVE_JS}{CHAT_JS}</body></html>")
 
 
 def main(argv=None):

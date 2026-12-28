@@ -4,6 +4,7 @@
 #
 #   scripts/fill_minute_cache.sh                      # the exam window: 2026-11-01 .. yesterday
 #   scripts/fill_minute_cache.sh 2024-04-01 2026-10-31   # practice gaps too (much bigger: hours, many requests)
+#   scripts/fill_minute_cache.sh 2022-03-01 2026-12-27 SOXX   # only these symbols (comma-separated), e.g. a team's data request
 # The desk manager runs the first form nightly (scripts/desk_schedule.py, job minute_cache, 01:30 UTC Tue-Sat), so the
 # exam window's newest session is cached before any exam run reads it offline.
 #
@@ -21,6 +22,8 @@ BIN="${DESK_EXPORT:-/home/greg/git/rustish-desk-export/trading-platform/target/r
 CACHE="${DESK_BAR_CACHE:-/home/greg/git/rustish/trading-platform/data/alpaca_1m}"
 FROM="${1:-2026-11-01}"
 TO="${2:-$(date -u -d yesterday +%F)}"
+SYMBOLS="${3:-}"
+[ -z "$SYMBOLS" ] || [[ "$SYMBOLS" =~ ^[A-Z][A-Z0-9.,-]*$ ]] || { echo "symbols must look like SOXX or SOXX,SMH" >&2; exit 1; }
 
 val() {  # val FILE NAME: the value of NAME= in FILE (last one wins), quotes stripped; nothing else is read out
   sed -n "s/^\(export \)\{0,1\}$2=//p" "$1" 2>/dev/null | tail -1 | sed "s/^[\"']//; s/[\"']\$//"
@@ -47,7 +50,7 @@ if ! flock -n 8 || { [ -n "$other" ] && kill -0 "$other" 2>/dev/null; }; then
 fi
 echo $$ > "$LOCK"
 trap 'rm -f "$LOCK"' EXIT
-echo "== $(date -u +%FT%TZ) fill_minute_cache $FROM .. $TO"
+echo "== $(date -u +%FT%TZ) fill_minute_cache $FROM .. $TO${SYMBOLS:+ for $SYMBOLS}"
 
 # every intraday idea the desk can import: frozen copies on the desk first, then the rest of rustish's lab
 mapfile -t JOBS < <(cd "$ROOT" && .venv/bin/python - <<'EOF'
@@ -66,6 +69,9 @@ for c in ok:
         print(f"{c['src']}\t{c['universe']}")
 EOF
 )
+if [ -n "$SYMBOLS" ]; then   # any engine spec loads the universe's bars; with --prefetch-only nothing is simulated
+  JOBS=("${JOBS[0]%%$'\t'*}"$'\t'"$SYMBOLS")
+fi
 echo "filling $FROM .. $TO for ${#JOBS[@]} specs (cache: $CACHE)"
 for job in "${JOBS[@]}"; do
   spec="${job%%$'\t'*}"; uni="${job##*$'\t'}"

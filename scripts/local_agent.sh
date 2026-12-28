@@ -129,7 +129,7 @@ fi
 # --- sandbox copy ------------------------------------------------------------
 SANDBOX=$(mktemp -d "${TMPDIR:-/tmp}/desk-sandbox.XXXXXX")
 rsync -a --exclude='.env*' --exclude='.git/' --exclude='.venv/' --exclude='logs/' --exclude='secrets/' \
-  --exclude='reports/paper_state*' --exclude='__pycache__/' --exclude='target/' --exclude='backtests/engine_trades/*_exam.csv' \
+  --exclude='reports/paper_state*' --exclude='reports/status.html' --exclude='__pycache__/' --exclude='target/' --exclude='backtests/engine_trades/*_exam.csv' \
   $( [ "${LOCAL_AGENT_NO_DATA:-0}" = 1 ] && echo "--exclude=data/*.csv --exclude=data/minute/" ) "$ROOT/" "$SANDBOX/"
 if [ "${LOCAL_AGENT_NO_DATA:-0}" = 1 ]; then   # names only: a role that must not see prices (or the exam) gets no rows
   { echo "Data files the desk has (NOT in this sandbox: names only, so you cannot compute statistics on them):"

@@ -644,6 +644,146 @@ class TestBoard(unittest.TestCase):
         self.assertFalse(TR.ran_scorer(home, 300)[0])                                  # no session for the run
 
 
+class TestBoardChat(unittest.TestCase):
+    """scripts/board_chat.py: the human's chat page posts only as the human, only with this run's token."""
+
+    def setUp(self):
+        import board, board_chat
+        self.board, self.chat = board, board_chat
+        self.root = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.root, "ensembles", "premarket_movers"))
+        open(os.path.join(self.root, "ensembles", "premarket_movers", "brief.md"), "w").write("x")
+        self.q = board.post("premarket_movers", [board.HUMAN], "question", "fetch SOXX?", root=self.root)
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def test_send_posts_as_the_human_and_answers_the_question(self):
+        self.assertEqual(self.chat.state(self.root)["open"], [self.q["id"]])
+        m = self.chat.send({"to": ["premarket_movers"], "topic": "note", "body": "done", "re": str(self.q["id"])}, self.root)
+        self.assertEqual((m["from"], m["re"]), (self.board.HUMAN, self.q["id"]))
+        self.assertEqual(self.chat.state(self.root)["open"], [])
+        self.assertEqual([x["id"] for x in self.chat.state(self.root, after=self.q["id"])["messages"]], [m["id"]])
+
+    def test_send_refuses_unknown_names_bad_topics_and_empty_bodies(self):
+        for data in ({"to": ["nobody"], "body": "x"}, {"to": ["all"], "topic": "result", "body": "x"},
+                     {"to": ["all"], "body": "  "}, {"to": ["all"], "body": "x", "re": 999}):
+            with self.assertRaises(ValueError):
+                self.chat.send(data, self.root)
+        self.assertEqual(len(self.board.read_all(self.root)), 1)
+
+    def test_http_needs_the_token_and_a_localhost_host(self):
+        import threading, urllib.request, urllib.error
+        from http.server import ThreadingHTTPServer
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = srv.server_address[1]
+        srv.RequestHandlerClass = self.chat.make_handler("tok", port, self.root)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{port}"
+            page = urllib.request.urlopen(base + "/").read().decode()
+            self.assertIn('const TOKEN="tok"', page)
+            body = json.dumps({"to": ["premarket_movers"], "body": "hi"}).encode()
+            def post(headers):
+                r = urllib.request.Request(base + "/api/post", body, {"Content-Type": "application/json", **headers})
+                try:
+                    return urllib.request.urlopen(r).status
+                except urllib.error.HTTPError as e:
+                    return e.code
+            self.assertEqual(post({}), 403)
+            self.assertEqual(post({"X-Board-Token": "tok", "Host": "evil.example:80"}), 403)
+            self.assertEqual(post({"X-Board-Token": "tok"}), 200)
+            self.assertEqual([m["from"] for m in self.board.read_all(self.root)], ["premarket_movers", self.board.HUMAN])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+    def test_network_mode_needs_the_access_key(self):
+        import threading, urllib.request, urllib.error
+        from http.server import ThreadingHTTPServer
+        key = self.chat.access_key(os.path.join(self.root, "k", "board-chat.key"))
+        self.assertEqual(oct(os.stat(os.path.join(self.root, "k", "board-chat.key")).st_mode & 0o777), "0o600")
+        self.assertEqual(self.chat.access_key(os.path.join(self.root, "k", "board-chat.key")), key)   # made once
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = srv.server_address[1]
+        srv.RequestHandlerClass = self.chat.make_handler("tok", port, self.root, key=key)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        lan = {"Host": f"10.0.1.34:{port}"}   # what a browser on another machine sends
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        opener = urllib.request.build_opener(NoRedirect)
+
+        def get(path, headers):
+            try:
+                r = opener.open(urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=headers))
+                return r.status, r.headers
+            except urllib.error.HTTPError as e:
+                return e.code, e.headers
+        try:
+            self.assertEqual(get("/api/state", lan)[0], 403)
+            self.assertEqual(get("/", lan)[0], 401)
+            self.assertEqual(get("/?key=wrong", lan)[0], 401)
+            code, h = get(f"/?key={key}", lan)
+            self.assertEqual(code, 303)
+            self.assertIn("HttpOnly", h["Set-Cookie"])
+            self.assertEqual(get("/api/state", {**lan, "Cookie": f"board_key={key}"})[0], 200)
+            self.assertEqual(get("/api/state", {**lan, "Cookie": "board_key=nope"})[0], 403)
+            self.assertEqual(get("/api/state", {"Host": f"localhost:{port}"})[0], 200)   # this machine / SSH tunnel
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+    def test_pause_and_resume_the_desk(self):
+        import threading, urllib.request, urllib.error
+        from http.server import ThreadingHTTPServer
+        pause = os.path.join(self.root, "logs", "MANAGER_PAUSE")
+        self.assertFalse(self.chat.desk(self.root)["paused"])
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = srv.server_address[1]
+        srv.RequestHandlerClass = self.chat.make_handler("tok", port, self.root)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+        def post(data, token="tok"):
+            r = urllib.request.Request(f"http://127.0.0.1:{port}/api/pause", json.dumps(data).encode(),
+                                       {"Content-Type": "application/json", "X-Board-Token": token})
+            try:
+                return urllib.request.urlopen(r).status
+            except urllib.error.HTTPError as e:
+                return e.code
+        try:
+            self.assertEqual(post({"pause": True}, token="nope"), 403)
+            self.assertFalse(os.path.exists(pause))
+            self.assertEqual(post({"pause": "yes"}), 400)
+            self.assertEqual(post({"pause": True}), 200)
+            self.assertTrue(os.path.exists(pause))
+            self.assertTrue(self.chat.state(self.root)["desk_state"]["paused"])
+            self.assertEqual(post({"pause": False}), 200)
+            self.assertFalse(os.path.exists(pause))
+            self.assertEqual(post({"pause": False}), 200)   # already running: fine
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_status_page_links_to_the_chat(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import status_page as SP
+        from unittest import mock
+        kf = os.path.join(self.root, "board-chat.key")
+        with mock.patch.object(SP, "CHAT_KEY_FILE", kf):
+            html = SP.board_section(self.root)   # one open question from setUp; no key file yet
+            self.assertIn(f'href="http://127.0.0.1:{SP.CHAT_PORT}/#open"', html)
+            open(kf, "w").write("abcDEF123_-xyz\n")
+            self.assertIn(f'href="http://127.0.0.1:{SP.CHAT_PORT}/?key=abcDEF123_-xyz#open"', SP.board_section(self.root))
+            open(kf, "w").write("<script>\n")   # never written into the page
+            self.assertNotIn("key=", SP.board_section(self.root))
+        self.assertIn("--exclude='reports/status.html'", open(os.path.join(ROOT, "scripts", "local_agent.sh")).read())
+        self.assertIn("1 question(s) for you", html)
+
+
 class TestBoardAllowlist(TestAllowlist):
     def setUp(self):
         super().setUp()
@@ -2782,6 +2922,26 @@ class TestResourceWatch(unittest.TestCase):
                 self.assertFalse(M._wake.wait(0.1))   # held: the loop sleeps on
                 os.remove(M.RESOURCE_HOLD)
                 self.assertTrue(M._wake.wait(2))      # cleared: woken at once
+            finally:
+                done[0] = True
+                t.join()
+                M._wake.clear()
+
+    def test_manager_wakes_when_pause_file_goes(self):
+        import threading
+        from unittest import mock
+        import desk_manager as M
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(M, "RESOURCE_HOLD", os.path.join(d, "HOLD")), \
+                mock.patch.object(M, "PAUSE", os.path.join(d, "MANAGER_PAUSE")):
+            open(M.PAUSE, "w").write("paused")
+            done = [False]
+            M._wake.clear()
+            t = threading.Thread(target=M.watch_hold, kwargs={"stop": lambda: done[0], "every": 0.01})
+            t.start()
+            try:
+                self.assertFalse(M._wake.wait(0.1))
+                os.remove(M.PAUSE)
+                self.assertTrue(M._wake.wait(2))
             finally:
                 done[0] = True
                 t.join()

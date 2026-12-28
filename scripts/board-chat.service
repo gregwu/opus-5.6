@@ -1,0 +1,23 @@
+# systemd USER service for scripts/board_chat.py: the board's chat page on port 8766, open to the local network.
+#   other machines: http://<this machine>:8766/?key=<key> once (key: ~/.config/opus-desk/board-chat.key), then http://<this machine>:8766
+#   install:  cp scripts/board-chat.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+#             systemctl --user enable --now board-chat
+#   status:   systemctl --user status board-chat · tail -f logs/board_chat.log
+#   from a Mac: ssh -N -L 8766:localhost:8766 greg@<this machine>, then open http://localhost:8766
+# Linger is on for this user, so it starts at boot and keeps running after logout.
+[Unit]
+Description=Board chat: the desk message board's chat page for the human (port 8766; other machines need the access key)
+
+[Service]
+Type=simple
+WorkingDirectory=/home/greg/git/opus-5.6
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/greg/git/opus-5.6/.venv/bin/python scripts/board_chat.py --host 0.0.0.0 --port 8766
+Restart=always
+RestartSec=10
+StandardOutput=append:/home/greg/git/opus-5.6/logs/board_chat.log
+StandardError=append:/home/greg/git/opus-5.6/logs/board_chat.log
+Nice=5
+
+[Install]
+WantedBy=default.target
