@@ -123,7 +123,11 @@ if __name__ == "__main__":
             ent = pos.diff() == 1
             rows.append(pd.DataFrame({"symbol": sym, "entry_at": dd.index[ent], "level": lv[ent].values}))
         lv = pd.concat(rows, ignore_index=True)
-        lv["h"] = lv["entry_at"].apply(lambda t: 1 if t < pd.Timestamp("2025-07-01") else 2)
+        # turn 42 fix (monitor #442/#449 bug class): pre-window entries (2022-03..2024-03, AMD/MU/NVDA/SOXL)
+        # get h=0 and are EXCLUDED from the per-half table; Q.score halves are windowed by entry date anyway.
+        lv["h"] = lv["entry_at"].apply(lambda t: 1 if pd.Timestamp("2024-04-01") <= t < pd.Timestamp("2025-07-01")
+                                       else (2 if t >= pd.Timestamp("2025-07-01") else 0))
+        lv = lv[lv["h"].isin([1, 2])]
         print(f"  -- {label}: %B-level entry counts per half --")
         print(lv.groupby(["level", "h"]).size().unstack(fill_value=0).to_string())
 

@@ -279,5 +279,6 @@ print(gdf.groupby("half")["is_gapper"].agg(["count", "sum"]))
 
 print("\nDate range:", gdf["date"].min(), "-", gdf["date"].max())
 
-gdf.to_csv("/workspace/ensembles/premarket_movers/work/gapper_days.csv", index=False)
-print(f"\nSaved {len(gdf)} ticker-days (including {gappers} gappers) to gapper_days.csv")
+# NOTE (turn 55): the desk does not keep data files (csv). This script prints the
+# tables and nothing else; downstream work/ scripts recompute features from minute_sip.
+print(f"\nPrinted {len(gdf)} ticker-days (including {gappers} gappers). No CSV saved.")

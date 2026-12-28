@@ -87,7 +87,10 @@ for label, rule, kw in RULES:
     tr["buy_tf"] = tr["level"].map(BUY_TF)
     grp = {t: g for g, syms in GROUPS.items() for t in syms}
     tr["group"] = tr["symbol"].map(grp)
-    tr["h"] = tr["entry_at"].apply(lambda t: 1 if t < pd.Timestamp("2025-07-01") else 2)
+    # turn 40 fix (monitor #442 #3): halves must be the practice WINDOWS, not "before 2025-07-01".
+    # h=0 marks entries before 2024-04-01 (AMD/MU/NVDA/SOXL start 2022); excluded from all tables.
+    tr["h"] = tr["entry_at"].apply(lambda t: 1 if pd.Timestamp("2024-04-01") <= t < pd.Timestamp("2025-07-01")
+                                   else (2 if t >= pd.Timestamp("2025-07-01") else 0))
     tr.to_csv("ensembles/rsi_macd_div/work/step2_trades.csv", index=False)
 
     print(f"-- {label}: per ticker --")
