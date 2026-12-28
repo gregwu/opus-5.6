@@ -1178,6 +1178,18 @@ def hand_coded(st):
                             "practice runs next (the Skeptic still reviews it)")
 
 
+def watch_hold(stop=lambda: _stop, every=5.0):
+    """Wake the main loop when the resource watch's hold clears: otherwise an idle desk waits up to TICK before it
+    starts work again and its blockers (reports/manager_state.json, the status page) keep showing the hold."""
+    held = os.path.exists(RESOURCE_HOLD)
+    while not stop():
+        time.sleep(every)
+        now = os.path.exists(RESOURCE_HOLD)
+        if held and not now:
+            _wake.set()
+        held = now
+
+
 def tick(st):
     """One pass: imports and card sync, agent jobs into free slots (threads), then the scoring steps here.
     Returns True when it started or finished work (the next pass comes BUSY_PAUSE later)."""
@@ -1834,6 +1846,7 @@ def main(argv=None):
             threading.Event().wait(60 - now % 60 + 2)   # just after each minute starts
     import threading
     threading.Thread(target=beat, daemon=True).start()
+    threading.Thread(target=watch_hold, daemon=True).start()
     threading.Thread(target=schedule, daemon=True).start()
     while not _stop:
         did = False

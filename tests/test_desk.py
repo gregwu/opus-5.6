@@ -2619,6 +2619,25 @@ class TestResourceWatch(unittest.TestCase):
         self.assertEqual(self.RW.psi("some avg10=1.50 avg60=0 avg300=0 total=9\nfull avg10=0.25 avg60=0"),
                          {"some": 1.5, "full": 0.25})
 
+    def test_manager_wakes_when_hold_clears(self):
+        import threading
+        from unittest import mock
+        import desk_manager as M
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(M, "RESOURCE_HOLD", os.path.join(d, "HOLD")):
+            open(M.RESOURCE_HOLD, "w").write("memory stalls")
+            done = [False]
+            M._wake.clear()
+            t = threading.Thread(target=M.watch_hold, kwargs={"stop": lambda: done[0], "every": 0.01})
+            t.start()
+            try:
+                self.assertFalse(M._wake.wait(0.1))   # held: the loop sleeps on
+                os.remove(M.RESOURCE_HOLD)
+                self.assertTrue(M._wake.wait(2))      # cleared: woken at once
+            finally:
+                done[0] = True
+                t.join()
+                M._wake.clear()
+
     def test_hold_kill_and_release(self):
         RW, st = self.RW, {"held": None, "healthy": 0}
         reason, kill, st = RW.decide(self.s(50), st)
