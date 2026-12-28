@@ -17,3 +17,6 @@ data/minute/
 data/minute_sip/
 ensembles/*/state.json
 reports/ensembles.html
+
+# Practice trade logs: rebuilt by rerunning the rule on the same data
+backtests/engine_trades/*.csv
