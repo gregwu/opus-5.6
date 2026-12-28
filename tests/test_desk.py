@@ -965,6 +965,15 @@ class TestRustishImport(unittest.TestCase):
 class TestEngineIdeas(unittest.TestCase):
     """Intraday ideas from rustish strategies/lab, run by rustish's simulator (desk_export), scored by the desk."""
 
+    def setUp(self):
+        # the real desk's state must not leak in: a focus ensemble or the pause file in the working tree
+        from unittest import mock
+        import desk_manager as M
+        for p in (mock.patch.object(M, "focus", lambda: None),
+                  mock.patch.object(M, "PAUSE", os.path.join(tempfile.gettempdir(), "no-such-desk-pause"))):
+            p.start()
+            self.addCleanup(p.stop)
+
     def test_lab_specs_become_engine_cards_with_a_frozen_copy(self):
         import json as _j
         import import_rustish as R
@@ -1185,7 +1194,12 @@ class TestEngineIdeas(unittest.TestCase):
         self.assertIn("## Findings", RS.report(R, s, __import__("datetime").datetime(2026, 12, 26)))
 
     def test_manager_learning_loop(self):
-        import desk_manager as M
+        from unittest import mock
+        import desk_agents as DA, desk_manager as M
+        seed = {k: v for k, v in DA.roster().items() if k in ("analyst", "coder")}   # not the Director's later agents
+        p = mock.patch.object(DA, "roster", lambda *a, **k: seed)
+        p.start()
+        self.addCleanup(p.stop)
         st = {"ideas": {f"i{k}": {"stage": "practice_reject", "practice": {"trades": 5}} for k in range(M.STUDY_EVERY)},
               "events": []}
         self.assertTrue(M.study_due(st))                                     # 10 verdicts, no study yet
@@ -1201,7 +1215,8 @@ class TestEngineIdeas(unittest.TestCase):
     def test_agent_roster_and_scheduling(self):
         import desk_agents as DA, desk_manager as M
         r = DA.roster()
-        self.assertEqual(sorted(r), ["analyst", "coder"])                    # the Director is not a worker
+        self.assertLessEqual({"analyst", "coder"}, set(r))                   # the seed agents (the Director adds more)
+        self.assertNotIn("director", r)                                      # the Director is not a worker
         self.assertEqual(DA.code_agents(dict(r, alt={"meta": {"kind": "code"}})), ["coder", "alt"])
         # ideas agents: under runs_per_day, least recently run first
         r2 = {"a": {"meta": {"kind": "ideas", "runs_per_day": "1"}}, "b": {"meta": {"kind": "ideas", "runs_per_day": "2"}},
@@ -2024,6 +2039,48 @@ class TestCoordinator(TestAllowlist):
         md = EN.records_md({"x1": {"by": "ens_a", "stage": "rejected"}}, self.repo)
         self.assertIn("ens_a: owner greg, status open, lead analyst, turns 0/20", md)
         self.assertIn("x1 rejected", md)
+
+
+class TestFocusAndOffData(unittest.TestCase):
+    """greg 2026-12-28: one ensemble alone until an edge is found (focus: yes, no stop on rejects); no ETH."""
+
+    BRIEF = ("---\nname: {n}\nowner: {o}\nstatus: open\nlead: analyst\nruns_per_day: none\ntotal_runs: none\n"
+             "stop_after_rejects: none\nfocus: yes\n---\n" + "Q " * 80)
+
+    def root(self, d, n="hunt", owner="greg"):
+        import shutil
+        os.makedirs(os.path.join(d, "ensembles", n))
+        os.makedirs(os.path.join(d, "agents"), exist_ok=True)
+        shutil.copy(os.path.join(ROOT, "agents", "analyst.md"), os.path.join(d, "agents", "analyst.md"))   # the lead
+        with open(os.path.join(d, "ensembles", n, "brief.md"), "w") as f:
+            f.write(self.BRIEF.format(n=n, o=owner))
+
+    def test_focus_is_the_humans_open_brief(self):
+        from unittest import mock
+        import desk_manager as M
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(M, "ROOT", d):
+            self.assertIsNone(M.focus())
+            self.root(d)
+            self.assertEqual(M.focus(), "hunt")
+            self.assertFalse(M.director_due({"study": {"at": "2099"}, "ideas": {}}, "2026-12-28"))
+            self.assertFalse(M.idle_scout_due({"imports_done": "2026-12-28", "ideas": {}}, "2026-12-28"))
+
+    def test_no_stop_on_rejects_and_only_the_human_sets_none_or_focus(self):
+        import ensembles as EN
+        with tempfile.TemporaryDirectory() as d:
+            self.root(d)
+            meta, _ = EN.parse_brief(open(os.path.join(d, "ensembles", "hunt", "brief.md")).read(), "hunt")
+            self.assertIsNone(meta["stop_after_rejects"])
+            st = {"ideas": {f"c{k}": {"by": "hunt"} for k in range(20)}}
+            self.assertTrue(all(EN.on_verdict(st, f"c{k}", False, root=d) is None for k in range(20)))   # never pauses
+            why = EN.check_coordinator_brief(self.BRIEF.format(n="mine", o="coordinator"), "mine", root=d)
+            self.assertIn("only the human", why)
+
+    def test_eth_cards_are_parked_and_not_offered(self):
+        import desk_manager as M
+        self.assertNotIn("data/ETHUSDT_1h.csv", M.OFFERED)
+        self.assertIn("data/minute_sip", M.OFFERED)
+        self.assertIn("ETH", M.OFF_DATA[M.pick_data("data/ETHUSDT_1h.csv")])
 
 
 class TestEnsemblesChart(unittest.TestCase):

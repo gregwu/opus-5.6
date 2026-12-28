@@ -114,6 +114,10 @@ DATASETS = {
     "soxl_daily": "data/SOXL_SOXX_1d.csv",
     "minute": "data/minute_sip",
 }
+# Markets the human does not trade (greg, 2026-12-28: "i don't buy eth, so stop that"): a card on this data is parked,
+# not coded or scored, and agents are not offered it. The files stay (old trials and tests read them).
+OFF_DATA = {DATASETS["eth"]: "the human does not trade ETH", DATASETS["funding"]: "the human does not trade ETH"}
+OFFERED = [f for f in DATASETS.values() if f not in OFF_DATA]   # what agents are told the desk has
 PANEL = "data/sp500_daily.csv"
 MINUTE = "data/minute_sip"   # a FOLDER of <TICKER>_1m.csv (practice, ends before the exam); exam twin: data/minute
 COLUMNS = {
@@ -466,7 +470,7 @@ def sync_cards(st):
         if name in st["ideas"] and st["ideas"][name]["stage"] == "parked" and not st["ideas"][name].get("never_fired"):
             text = fields.get("Data that tests it", "")
             spec = engine_spec(text)
-            if pick_data(text) and (not spec or os.path.exists(os.path.join(ROOT, spec[0]))):
+            if pick_data(text) and pick_data(text) not in OFF_DATA and (not spec or os.path.exists(os.path.join(ROOT, spec[0]))):
                 old = st["ideas"].pop(name)   # card edited, or the desk gained its data: start it again
                 event(st, name, f"its data is on the desk now (was parked on {old.get('data_text', '')[:60]!r}): re-added")
         if name in st["ideas"]:
@@ -475,6 +479,9 @@ def sync_cards(st):
         if name in coded or name in st["ideas"] or not NAME.match(name):
             continue
         data = pick_data(fields.get("Data that tests it", ""))
+        off = OFF_DATA.get(data)
+        if off:
+            data = None
         if data == ENGINE:
             spec, universe = engine_spec(fields["Data that tests it"])
             if not os.path.exists(os.path.join(ROOT, spec)):
@@ -488,11 +495,11 @@ def sync_cards(st):
         if data == ENGINE:   # nothing to code: rustish's simulator runs the frozen spec as-is
             st["ideas"][name].update(stage="coded", spec=spec, universe=universe)
         if not data:
-            st["ideas"][name]["parked_why"] = "its data is not on the desk"
-        event(st, name, f"added from {os.path.basename(path)}" + ("" if data else ": PARKED, waiting for data the desk doesn't have"))
+            st["ideas"][name]["parked_why"] = off or "its data is not on the desk"
+        event(st, name, f"added from {os.path.basename(path)}" + ("" if data else f": PARKED, {off or 'waiting for data the desk does not have'}"))
         import board
         board.safe_post(board.DESK, ["all"], "idea", f"new card {name} by {st['ideas'][name]['by']}"
-                        + ("" if data else ": PARKED, its data is not on the desk"), [os.path.relpath(path, ROOT)], root=ROOT)
+                        + ("" if data else f": PARKED, {off or 'its data is not on the desk'}"), [os.path.relpath(path, ROOT)], root=ROOT)
         if os.path.exists(os.path.join(ROOT, "backtests", "agent_rules", f"{name}.py")):
             st["ideas"][name]["stage"] = "coded"
 
@@ -1206,7 +1213,8 @@ def _tick(st):
     did = False
     queued = [n for n, i in st["ideas"].items() if i["stage"] in ("coded", "accepted")]
     waiting = [n for n, i in st["ideas"].items() if i["stage"] in ("new", "practice_pass", "repair")]
-    if not queued and len(waiting) < AGENT_BACKLOG and not st.get("imports_done") and not os.path.exists(PAUSE):
+    if (not queued and len(waiting) < AGENT_BACKLOG and not st.get("imports_done") and not os.path.exists(PAUSE)
+            and not focus()):
         import import_rustish
         try:
             got = import_rustish.write_next()
@@ -1379,7 +1387,7 @@ def run_services(st):
         msgs = board.read_all(ROOT)
         post = lambda frm, to, topic, body, refs=(), re_=None: board.safe_post(frm, to, topic, body, refs, re_, root=ROOT)
         SV.handle_requests(st, msgs, post, st.setdefault("early_reviews", []))
-        SV.answer_librarian(st, msgs, post, list(DATASETS.values()), COLUMNS, ROOT, EXAM)
+        SV.answer_librarian(st, msgs, post, OFFERED, COLUMNS, ROOT, EXAM)
     except Exception as e:
         log(f"services: {type(e).__name__}: {e}")
 
@@ -1524,6 +1532,9 @@ def ensemble_due(st, today):
     ens = EN.all_ensembles(ROOT)
     cap = limits_all().get("max_ensembles", 3)
     names = EN.open_names(ROOT, limit=cap) if cap else []
+    f = focus()
+    if f:
+        names = [f]
     held = {q["name"] for q in st.get("monitor_queue", []) if q["kind"] == "ensemble"}
     due = [n for n in names if n not in busy_names() and n not in held   # its last turn is read first
            and EN.is_due(n, ens[n], st["ideas"], [m["id"] for m in board.inbox(n, 50, msgs=msgs)], today)]
@@ -1541,7 +1552,7 @@ def run_ensemble_turn(st, name, today):
     e = EN.all_ensembles(ROOT)[name]
     lead = DA.roster(ROOT)[e["meta"]["lead"]]
     datasets = "; ".join(f"{f} ({COLUMNS[f].split('(')[0].strip() if f != PANEL else 'S&P 500 daily panel'})"
-                         for f in DATASETS.values())
+                         for f in OFFERED)
     seen = max([m["id"] for m in board.inbox(name, 50, root=ROOT)] or [0])
     from backtests.run import luck_bar
     with open(os.path.join(ROOT, "reports", "trials.csv")) as f:
@@ -1585,6 +1596,8 @@ def ideas_agent_due(st, today):
 
 def idle_scout_due(st, today):
     """Nothing to score, import or hand to an agent: the Scout looks for new ideas (budget and once-a-day permitting)."""
+    if focus():
+        return False
     if st.get("imports_done") != today:
         return False
     if any(i["stage"] in ("new", "coded", "accepted", "practice_pass", "repair") for i in st["ideas"].values()):
@@ -1659,7 +1672,7 @@ def ideas_task(agent, meta, today, copy=1, copies=1, now=None):
                  f" own sandbox. Lead with finding number {copy} of the study's findings list (then any other), and give"
                  f" your cards names that end in _c{copy}, so the copies don't trade the same events.") if copies > 1 else ""
     datasets = "; ".join(f"{f} ({COLUMNS[f].split('(')[0].strip() if f != PANEL else 'S&P 500 daily panel'})"
-                         for f in DATASETS.values())
+                         for f in OFFERED)
     note = f"reports/analysis/{today}-{agent}-{now:%H%M}{copy}.md"
     return IDEAS_TASK.format(goal=DA.GOAL, data_note=data_note, note=note, datasets=datasets, copy_note=copy_note)
 
@@ -1717,8 +1730,23 @@ def write_scoreboard(st):
         log(f"scoreboard: {type(e).__name__}: {e}")
 
 
+def focus():
+    """The ensemble the human told the desk to work on alone (its brief: focus: yes, owner the human, status open), or
+    None. While it is set, no Director, Scout, ideas agent or rustish import starts: only the focus ensemble's turns
+    and the pipeline work on its cards (coder, Skeptic, Monitor). Every other card would be one more trial on the
+    luck bar the focus ensemble has to clear (greg, 2026-12-28)."""
+    import ensembles as EN
+    for n, e in EN.all_ensembles(ROOT).items():
+        m = e.get("meta") or {}
+        if e.get("status") == "open" and str(m.get("focus", "")).lower() == "yes" and m.get("owner") != EN.COORDINATOR:
+            return n
+    return None
+
+
 def director_due(st, today):
     """After each new rejection study, at most once a UTC day, while no CANDIDATE waits for you (goal reached)."""
+    if focus():
+        return False
     study = (st.get("study") or {}).get("at", "")
     if not study or study <= st.get("director_at", "") or st.get("director_day") == today:
         return False

@@ -33,7 +33,8 @@ MAX_MEMORY_LINES = 15
 MAX_CARDS = 2
 PIPELINE = ("new", "coded", "practice_pass", "accepted", "repair")
 BOUNDS = {"runs_per_day": (1, 48), "total_runs": (1, 100), "stop_after_rejects": (1, 10)}
-UNCAPPED = ("runs_per_day", "total_runs")   # 'none' in the human's brief: no cap (the resource watch still holds)
+UNCAPPED = ("runs_per_day", "total_runs", "stop_after_rejects")   # 'none' in the human's brief: no cap (the resource
+# watch still holds); stop_after_rejects none = never pause on rejects (greg, 2026-12-28: "until an edge is found")
 
 
 def over(n, cap):
@@ -84,7 +85,9 @@ def check_coordinator_brief(text, name, root=None, max_open=3):
     if meta["owner"] != COORDINATOR:
         return f"owner must be {COORDINATOR}"
     if any(meta[k] is None for k in UNCAPPED):
-        return "runs_per_day and total_runs must be numbers: only the human sets 'none'"
+        return "runs_per_day, total_runs and stop_after_rejects must be numbers: only the human sets 'none'"
+    if str(meta.get("focus", "")).lower() == "yes":
+        return "focus: only the human sets it"
     if not str(meta.get("change", "")).strip():
         return "change: one line, why (which scoreboard or study number)"
     agents = desk_agents.roster(root or ROOT)
@@ -305,7 +308,7 @@ def on_verdict(st, idea, passed, post=None, root=None):
     s = ens[name]["state"]
     s["rejects_in_row"] = 0 if passed else s.get("rejects_in_row", 0) + 1
     why = None
-    if s["rejects_in_row"] >= ens[name]["meta"]["stop_after_rejects"]:
+    if over(s["rejects_in_row"], ens[name]["meta"]["stop_after_rejects"]):
         why = f"{s['rejects_in_row']} practice rejects in a row"
     save_state(name, s, root)
     if why:
