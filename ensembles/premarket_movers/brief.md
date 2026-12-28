@@ -43,6 +43,9 @@ them whole (head -20 shows what one does); keep printed output to summary tables
      never only on days already known to be +5% days. Card it only if it clears costs.
   9. SOXX vs SOXL at the open (greg, 2026-12-28; see SOXX below): measure the pre-market gap residual. Numbers only, no card.
   10. SOXX rules A and B below, each scored ONCE as fixed here, each one trial. Then stop and post the result to greg.
+  11. GAPPERS (greg, 2026-12-28; see GAPPERS below): measure only, no card. Steps 1-10 are DONE (memory: 'All 8 brief
+      steps' plus turn 71); turn 72's step-1 rerun was a desk-check error, now fixed: do not redo steps 1-8.
+  12. GAPPERS: ONE rule from step 11, scored ONCE, then stop and post the result to greg.
   A feature's return is what a buyer at the 06:30 PT open could get, never the first-hour high. No feature may use a
   bar that is not complete before 06:30 PT.
 
@@ -111,8 +114,39 @@ CARDS: Data that tests it: data/minute_sip. The desk scores minute rules per tic
 its close, filled at the next bar's open). Use the card's Variants line for a sweep (thresholds, 1m vs 5m bars,
 indicator lengths): each variant is one more trial, so fix them before scoring and keep them few.
 
+GAPPERS (greg, 2026-12-28): new data, data/gappers/, built by scripts/build_gappers.py from rustish's gapper list
+(read-only stock_db) and its SIP minute cache. Practice days only, 2024-04-01..2026-10-30.
+  gapper_days.csv: one row per gapper-day, rustish's `gappers` universe: each day's top 5 US common stocks (rank 1-5 by
+    gap) with gap_open = 09:30 open / prior close - 1 between +10% and +300%, prior close $2-20, prior volume >= 50k.
+    3,108 rows on 647 days, 1,597 tickers. Columns: date, ticker, rank, prev_close, prev_volume, open, gap_open,
+    has_bars, open_1m, scale_ok, pm_last, pm_last_et, gap_pm, pm_volume, pm_bars (pre-market = 04:00-09:29 ET bars).
+    USE ONLY scale_ok = 1 (2,869 rows): the other rows mix price scales (a split in one source only) or carry bad
+    prints. Read tickers as text: NA and NAN are tickers (pandas: keep_default_na=False, dtype={'ticker': str}).
+  bars_1m.csv.gz: the 1m bars of each gapper day, 04:00-16:00 ET: ticker, timestamp (UTC bar START, as minute_sip),
+    open, high, low, close, volume. 1.66M rows.
+  daily.csv: ticker, date, OHLCV for the 60 sessions BEFORE each gapper day (the gap day itself left out).
+THE LIST IS PICKED BY THE 09:30 OPEN: nothing before 09:30 ET may use it. So on this data a rule decides at the close
+of the 09:30 ET bar at the earliest and fills at the 09:31 ET bar's open; it may use the pre-market and the days before
+as features. The prior close is the daily table's (prev_close), not the 15:59 bar.
+Greg's desk measured (2026-12-28, scale_ok rows, from the 09:30 ET bar's open, no cost; base numbers, not a rule):
+first-hour high >= +5% over the open on 58% of days in H1 (1,317 days) and 61% in H2 (1,552). But open -> 10:30 ET
+open: mean -0.33%, median -2.70% (H1); mean -1.48%, median -2.59% (H2). Open -> close: median -3.32% / -4.58%. The
+first-hour high is NOT a return; most gappers fade after the open (rustish's own note says so).
+FORCED FLOW to look for: shorts squeezed at the open on low float; pre-market buyers taking profit at the open; a
+stale pre-market (last trade long before 09:29) vs a busy one; the open far above or below the pre-market high or VWAP.
+Step 11 measures, per half, on scale_ok rows, for 2-3 features known at the close of the 09:30 ET bar: the return from
+  the 09:31 ET bar's open to the 10:30 ET bar's open, LONG side (mean, median, count, share > 0) per feature bucket,
+  against all gapper-days of that half. Features to start with: gap_open buckets (10-20%, 20-40%, 40-100%, > 100%);
+  pre-market volume / the mean daily volume of the 20 sessions before (daily.csv); the 09:30 bar's close vs its open
+  and vs the pre-market high. Also the rank (1 vs 2-5). Say how many rows each bucket has.
+Step 12: from step 11 pick ONE rule (at most 2 features) whose bucket held its sign in BOTH halves, LONG or SHORT,
+  entry at the 09:31 ET bar's open, exit at the 10:30 ET bar's open, nothing else (no stops, no other exits). Fix it in
+  memory.md BEFORE scoring, score it ONCE, no cost. Report per half: trades, mean, t, daily t (mean per day across that
+  day's trades), win rate. The desk's bar: t > 3 in EACH half, >= 100 trades per half, daily t > 2. A short is not
+  realistic for many of these (hard to borrow, locate fees, halts): say so if the rule is short. Agents cannot write
+  trials.csv: post the result to greg, who logs it.
+
 LIMITS: 20 tickers is a small, hand-picked universe (several were picked because they moved a lot), so selection bias
-is real; say so in Caveats. Most real pre-market gappers are small caps the desk has no bars for: if the pattern needs
-them, write 'needs new data: pre-market gappers from rustish's minute cache' in your memory and the human decides.
+is real; say so in Caveats. Most real pre-market gappers are small caps: since 2026-12-28 data/gappers has them (see GAPPERS).
 
 NOT TRIED BEFORE on this desk, except trials 101-103 (premarket_div_macd_cross on 1m bars, MACD 12/26/9: net t -20 to -24).

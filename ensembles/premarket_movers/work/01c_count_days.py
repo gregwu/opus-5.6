@@ -1,104 +1,73 @@
-"""01c_count_days.py - Fix: 09:30 ET open, not first bar open. Count ALL ticker-days."""
+"""01c_count_days.py - Step 1 (turn 72): canonical labels + gap vs prior close, both halves.
+
+Label construction = verify_counts.py exactly (ET minutes of bar START; open = bar whose START is
+09:30 ET (et==570); first-hour high = max high of bars et 570..629; gapper if high/open-1 >= 5%).
+Gap = (09:30 ET open / prior close - 1)*100, prior close = close of the 15:59 ET bar (et==959) of
+the previous session that has one (greg's fixed definition from the SOXX section).
+Run: python3 ensembles/premarket_movers/work/01c_count_days.py
+"""
 import sys
 sys.path.insert(0, "/workspace")
+import os
 import pandas as pd
 import numpy as np
 
 DATA_DIR = "/workspace/data/minute_sip"
-TICKERS = ["AAPL","AMD","AMZN","AVGO","GOOG","GOOGL","INTC","IWM","LITE","META",
-           "MRVL","MSFT","MU","NVDA","QQQ","SNDK","SOXL","SPCX","SPY","TSLA"]
-SOXL_GROUP = ["SOXL"]
-HIGH_VOL = ["AMD","MU","NVDA","MRVL","TSLA","INTC","SNDK","LITE"]
+TICKERS = sorted(f[:-7] for f in os.listdir(DATA_DIR) if f.endswith("_1m.csv"))
 
-def grp(t):
-    if t in SOXL_GROUP: return "SOXL"
-    if t in HIGH_VOL: return "HighVol"
-    return "MegaCap"
-
-all_results = []
-total_days = 0
-gapper_days = 0
+rows = []  # (ticker, date, half, gapper, gap_pct)
 
 for ticker in TICKERS:
-    d = pd.read_csv(f"{DATA_DIR}/{ticker}_1m.csv", parse_dates=["timestamp"]).set_index("timestamp").sort_index()
-    ny_tz = pd.DatetimeIndex(d.index).tz_localize("UTC").tz_convert("America/New_York")
-    et_mins = np.asarray(ny_tz.hour * 60 + ny_tz.minute)
-    valid_mask = (et_mins >= 240) & (et_mins < 960)  # 04:00-16:00 ET
-    
-    d_valid = d[valid_mask].copy()
-    d_valid["_ny_date"] = np.asarray(ny_tz[valid_mask].date)
-    d_valid["_et"] = et_mins[valid_mask]
-    
-    groups = d_valid.groupby("_ny_date")
-    ticker_gappers = 0
-    ticker_days = 0
-    
-    for ny_date, grp_df in groups:
-        if len(grp_df) < 30:
-            continue
-        ny_dt = pd.Timestamp(ny_date)
-        if ny_dt < pd.Timestamp("2024-04-01") or ny_dt >= pd.Timestamp("2026-11-01"):
-            continue
-        ticker_days += 1
-        total_days += 1
-        
-        # FIND THE 09:30 ET OPEN: the bar whose ET range starts at 570
-        rth_mask = grp_df["_et"] == 570  # 09:30 ET bar
-        if rth_mask.sum() > 0:
-            open_price = grp_df.loc[grp_df["_et"] == 570, "open"].iloc[0]
-        else:
-            open_price = grp_df["open"].iloc[0]  # fallback
-        
-        if open_price <= 0:
-            continue
-        
-        # First hour: 09:30-10:30 ET (minutes 570-629, i.e. the first 60 bars after 09:30)
-        fh = grp_df[(grp_df["_et"] >= 570) & (grp_df["_et"] < 630)]
-        if len(fh) < 5:
-            continue
-        
-        fh_high = fh["high"].max()
-        pct_move = (fh_high - open_price) / open_price * 100
-        
-        is_gapper = pct_move >= 5.0
-        if is_gapper:
-            ticker_gappers += 1
-            gapper_days += 1
-            all_results.append({"ticker": ticker, "group": grp(ticker), "date": ny_date, "pct_move": pct_move})
-    
-    print(f"{ticker}: {ticker_days} days in range, {ticker_gappers} gappers")
+    df = pd.read_csv(f"{DATA_DIR}/{ticker}_1m.csv", parse_dates=["timestamp"]).set_index("timestamp").sort_index()
+    ny = pd.DatetimeIndex(df.index).tz_localize("UTC").tz_convert("America/New_York")
+    et = np.asarray(ny.hour * 60 + ny.minute)
+    df["_day"] = ny.date
+    df["_et"] = et
 
-print(f"\n=== FIXED: {gapper_days} gappers out of {total_days} ticker-days (2024-04 to 2026-10) ===")
-print(f"Rate: {gapper_days/total_days*100:.1f}%")
-print(f"Human: 426 / 14,428 = {426/14428*100:.1f}%")
+    # prior-session 15:59 ET close map: ny_date -> close of et==959 bar
+    prev_close = {}
+    last_close = None
+    for ny_date, gd in df.groupby("_day"):
+        m = gd["_et"] == 959
+        if m.any():
+            c = gd["close"].values[m][0]
+            if last_close is not None:
+                prev_close[ny_date] = last_close
+            last_close = c
+    # note: prev_close[d] = close of the most recent earlier session that had a 15:59 bar
 
-# Also count with all data (2022+) for comparison
-print("\n=== ALL DATA (2022+) ===")
-total_all = 0
-gapper_all = 0
-for ticker in TICKERS:
-    d = pd.read_csv(f"{DATA_DIR}/{ticker}_1m.csv", parse_dates=["timestamp"]).set_index("timestamp").sort_index()
-    ny_tz = pd.DatetimeIndex(d.index).tz_localize("UTC").tz_convert("America/New_York")
-    et_mins = np.asarray(ny_tz.hour * 60 + ny_tz.minute)
-    valid_mask = (et_mins >= 240) & (et_mins < 960)
-    d_valid = d[valid_mask].copy()
-    d_valid["_ny_date"] = np.asarray(ny_tz[valid_mask].date)
-    d_valid["_et"] = et_mins[valid_mask]
-    groups = d_valid.groupby("_ny_date")
-    tg = 0; td = 0
-    for ny_date, grp_df in groups:
-        if len(grp_df) < 30: continue
-        td += 1
-        rth_mask = grp_df["_et"] == 570
-        if rth_mask.sum() > 0:
-            open_price = grp_df.loc[rth_mask, "open"].iloc[0]
-        else:
-            open_price = grp_df["open"].iloc[0]
-        if open_price <= 0: continue
-        fh = grp_df[(grp_df["_et"] >= 570) & (grp_df["_et"] < 630)]
-        if len(fh) < 5: continue
-        if (fh["high"].max() - open_price) / open_price * 100 >= 5.0: tg += 1
-    total_all += td
-    gapper_all += tg
-    print(f"  {ticker}: {tg}/{td} = {tg/td*100:.1f}%")
-print(f"  ALL: {gapper_all}/{total_all} = {gapper_all/total_all*100:.1f}%")
+    for ny_date, gd in df.groupby("_day"):
+        open_m = gd["_et"] == 570
+        fh_m = (gd["_et"] >= 570) & (gd["_et"] < 630)
+        if not open_m.any() or not fh_m.any():
+            continue
+        open_price = gd["open"].values[open_m][0]
+        if not np.isfinite(open_price) or open_price <= 0:
+            continue
+        fh_high = gd["high"].values[fh_m].max()
+        gapper = (fh_high / open_price - 1) * 100 >= 5.0
+        pc = prev_close.get(ny_date)
+        gap = (open_price / pc - 1) * 100 if pc and np.isfinite(pc) and pc > 0 else np.nan
+        half = "H1" if ny_date < pd.Timestamp("2025-07-01").date() else "H2"
+        rows.append((ticker, ny_date, half, gapper, gap))
+    del df
+
+res = pd.DataFrame(rows, columns=["ticker", "date", "half", "gapper", "gap"])
+print(f"rows={len(res)}  gappers={int(res['gapper'].sum())}  (human: 14,428 days, 426 gappers)")
+print(res.groupby("half")["gapper"].agg(["count", "sum", "mean"]))
+print("gap NaN (no prior 15:59 bar):", int(res["gap"].isna().sum()))
+
+edges = [-np.inf, -3, -2, -1, -0.5, 0, 0.5, 1, 2, 3, np.inf]
+labels = ["<-3", "-3..-2", "-2..-1", "-1..-0.5", "-0.5..0", "0..0.5", "0.5..1", "1..2", "2..3", ">=3"]
+res["bucket"] = pd.cut(res["gap"], bins=edges, labels=labels)
+tbl = res.groupby(["half", "bucket"], observed=True)["gapper"].agg(["count", "sum", "mean"])
+tbl["mean"] = (tbl["mean"] * 100).round(2)
+tbl.columns = ["n", "gappers", "rate%"]
+print(tbl.to_string())
+
+print("\nper-ticker gapper rate for gap >= +2% vs rest (both halves):")
+res["big_up"] = res["gap"] >= 2
+t = res[res["gap"].notna()].groupby(["ticker", "big_up"])["gapper"].agg(["count", "sum", "mean"])
+t["mean"] = (t["mean"] * 100).round(2)
+t.columns = ["n", "gappers", "rate%"]
+print(t.to_string())

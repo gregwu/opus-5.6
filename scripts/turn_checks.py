@@ -14,6 +14,7 @@ import difflib, os, re
 from collections import Counter
 
 STEP_DONE = re.compile(r"(?i)\bsteps?\s+(\d+)(?:\s*(?:-|–|to)\s*(\d+))?\s+(?:is\s+|are\s+)?done\b")
+ALL_STEPS_DONE = re.compile(r"\ball (\d+) (?:brief )?steps\b[^\n]*?\bdone\b", re.I)
 APPROX = re.compile(r"~\s?\d+(?:\.\d+)?\s?%")
 BOTH = re.compile(r"(?i)\b(?:holds?|held|lifts?)\b.*\bboth\s+halves\b|\bboth\s+halves\b.*\b(?:holds?|held)\b")
 CORRECTING = re.compile(r"(?i)\bcorrect(?:ion|ed)\b|\b(?:was|is)\s+(?:wrong|false|incorrect)\b|\bclaimed\b"
@@ -28,8 +29,11 @@ TAIL = 3000             # characters of transcript and of printed numbers in the
 
 
 def steps_done(text):
-    """The step numbers a text marks done: 'Step 2 done', 'Step 4-7 done' (4, 5, 6, 7)."""
+    """The step numbers a text marks done: 'Step 2 done', 'Step 4-7 done' (4, 5, 6, 7), and a condensed memory's
+    'All 8 brief steps ... done' (1-8)."""
     out = set()
+    for n in ALL_STEPS_DONE.findall(text or ""):
+        out.update(range(1, min(int(n), 30) + 1))
     for a, b in STEP_DONE.findall(text or ""):
         lo, hi = int(a), int(b or a)
         if hi < lo or hi - lo > 20:

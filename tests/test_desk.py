@@ -2721,6 +2721,7 @@ class TestTurnChecks(unittest.TestCase):
 
     def test_steps_and_unmeasured_rates(self):
         self.assertEqual(self.TC.steps_done("Step 2 done. Steps 4-6 are done"), {2, 4, 5, 6})
+        self.assertEqual(self.TC.steps_done("## STATUS: CLOSED. All 8 brief steps + 3 extra families done"), set(range(1, 9)))
         self.assertEqual(self.TC.approx_rates("hit rate ~12%\nhit rate 12% (n=40)\n340 of 1000 ~34%"),
                          ["hit rate ~12%"])
         self.assertEqual([self.TC.ordinal(k) for k in (1, 2, 3, 4, 11, 22)], ["1st", "2nd", "3rd", "4th", "11th", "22nd"])

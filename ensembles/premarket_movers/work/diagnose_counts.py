@@ -1,74 +1,148 @@
-"""Find where the count differs from human's 426/14428."""
-import sys
-sys.path.insert(0, "/workspace")
+"""Step 11: GAPPERS measurement (greg #488). scale_ok rows only; entry 09:31 ET bar open,
+exit 10:30 ET bar open; no cost. Features known at the close of the 09:30 bar (list is picked
+by that open). Per half, per bucket: count, mean, median, share>0 vs all gapper-days of the half.
+Replaces diagnose_counts.py in place (work/ at its 20-file cap)."""
 import pandas as pd
 import numpy as np
-import os
 
-DATA_DIR = "/workspace/data/minute_sip"
-TICKERS_SORTED = sorted(f for f in os.listdir(DATA_DIR) if f.endswith("_1m.csv"))
+gd = pd.read_csv("data/gappers/gapper_days.csv", keep_default_na=False, dtype={"ticker": str})
+for c in ["rank", "prev_close", "prev_volume", "open", "gap_open", "scale_ok", "pm_volume", "pm_bars"]:
+    gd[c] = pd.to_numeric(gd[c], errors="coerce")
+ok = gd[gd["scale_ok"] == 1].copy()
 
-# Count days with and without 30-bar filter, and with/without 09:30 bar requirement
-counts_30 = {}
-counts_no30 = {}
-gappers_30 = {}
-gappers_no30 = {}
+daily = pd.read_csv("data/gappers/daily.csv", dtype={"ticker": str})
+daily["date"] = pd.to_datetime(daily["date"])
+daily = daily.sort_values(["ticker", "date"])
 
-for ticker in TICKERS_SORTED:
-    df = pd.read_csv(f"{DATA_DIR}/{ticker}", parse_dates=["timestamp"])
-    df.set_index("timestamp", inplace=True)
-    df.sort_index(inplace=True)
-    
-    ny_tz = pd.DatetimeIndex(df.index).tz_localize("UTC").tz_convert("America/New_York")
-    et_mins = np.asarray(ny_tz.hour * 60 + ny_tz.minute)
-    
-    valid_mask = (et_mins >= 240) & (et_mins < 960)
-    d_valid = df[valid_mask].copy()
-    ny_dates_arr = np.asarray(ny_tz[valid_mask].date)
-    
-    all_dates = sorted(set(ny_dates_arr))
-    counts_no30[ticker] = len(all_dates)
-    
-    gappers = 0
-    days_30 = 0
-    for ny_date in all_dates:
-        mask = np.asarray(ny_dates_arr) == ny_date
-        day_df = d_valid.iloc[np.where(mask)[0]].copy()
-        
-        # Check 09:30 bar
-        rth_times = day_df.index.map(lambda x: (pd.DatetimeIndex(x, tz="UTC").tz_convert("America/New_York").hour * 60 + pd.DatetimeIndex(x, tz="UTC").tz_convert("America/New_York").minute))
-        
-        has_0930 = (rth_times == 570).any()
-        bar_count = len(day_df)
-        
-        if bar_count >= 30 and has_0930:
-            days_30 += 1
-            open_price = day_df.loc[rth_times == 570, "open"].iloc[0]
-            fh_mask = (rth_times >= 570) & (rth_times < 630)
-            if fh_mask.any():
-                fh_high = day_df.loc[fh_mask, "high"].max()
-                if (fh_high - open_price) / open_price * 100 >= 5.0:
-                    gappers += 1
-    
-    counts_30[ticker] = days_30
-    gappers_30[ticker] = gappers
-    gappers_no30[ticker] = gappers  # same for now
+bars = pd.read_csv("data/gappers/bars_1m.csv.gz", dtype={"ticker": str})
+bars["timestamp"] = pd.to_datetime(bars["timestamp"])
+et = bars["timestamp"].dt.tz_localize("UTC").dt.tz_convert("America/New_York")
+m = et.dt.hour * 60 + et.dt.minute
+bars["et_min"] = m
+bars["et_date"] = et.dt.normalize()
 
-print("Ticker           Total  30bar  Gappers_30")
-print("-" * 50)
-total_30 = 0
-total_g30 = 0
-total_no30 = 0
-total_gno30 = 0
+def half(d):
+    d = pd.to_datetime(d)
+    return np.where(d <= "2025-06-30", "H1", "H2")
 
-for t in TICKERS_SORTED:
-    print(f"{t:16s} {counts_no30[t]:6d} {counts_30[t]:5d} {gappers_30[t]:11d}")
-    total_30 += counts_30[t]
-    total_g30 += gappers_30[t]
-    total_no30 += counts_no30[t]
-    total_gno30 += gappers_no30[t]
+# ---- per-ticker daily volumes -> 20-session mean before the gapper date
+vol_by_tk = daily.groupby("ticker")["volume"].apply(list)
 
-print(f"\nWith 30-bar filter: {total_30} ticker-days, {total_g30} gappers")
-print(f"Without 30-bar:     {total_no30} ticker-days, {total_gno30} gappers")
-print(f"Human:              14428 ticker-days, 426 gappers")
-print(f"Difference:         {total_no30 - total_gno30 + total_gno30 - total_30} days, {total_gno30 - total_g30} gappers (30bar filter effect)")
+# ---- bars -> features per gapper day
+bars["date"] = bars["et_date"].dt.strftime("%Y-%m-%d")
+need = ok[["date", "ticker"]].drop_duplicates()
+bm = bars.merge(need, on=["date", "ticker"], how="inner")
+
+feat = []
+for (dt, tk), g in bm.groupby(["date", "ticker"]):
+    g = g.sort_values("et_min")
+    pm = g[(g["et_min"] >= 240) & (g["et_min"] < 570)]
+    o930 = g[g["et_min"] == 570]
+    o931 = g[g["et_min"] == 571]
+    o1030 = g[g["et_min"] == 630]
+    if o930.empty or o931.empty or o1030.empty:
+        continue
+    r = o931["open"].iloc[0]
+    x = o1030["open"].iloc[0]
+    ret = x / r - 1.0
+    pm_high = pm["high"].max() if len(pm) else np.nan
+    feat.append(dict(date=dt, ticker=tk, ret=ret,
+                     c930_close=o930["close"].iloc[0], c930_open=o930["open"].iloc[0],
+                     pm_high=pm_high, pm_bars_real=len(pm),
+                     pm_last_et_b=(float(pm["et_min"].max()) if len(pm) else np.nan)))
+f = pd.DataFrame(feat)
+
+m = ok.merge(f, on=["date", "ticker"], how="inner")
+# pm volume rvol vs 20 prior sessions
+prev = {}
+for tk, vs in vol_by_tk.items():
+    prev[tk] = (pd.Series(vs), daily[daily["ticker"] == tk]["date"].reset_index(drop=True).sort_values())
+rows = []
+for row in m.itertuples(index=False):
+    tk, dt = row.ticker, row.date
+    if tk not in vol_by_tk:
+        rows.append(np.nan)
+        continue
+    ts, ds = prev[tk]
+    ds = pd.to_datetime(ds)
+    hist = ds[ds < pd.to_datetime(dt)]
+    idx = hist.index[-20:]
+    vals = ts.loc[idx].values if len(idx) else np.array([])
+    rows.append(np.nan if len(vals) < 5 else row.pm_volume / vals.mean())
+m["pm_rvol"] = rows
+
+m["half"] = half(m["date"])
+
+def bucketize(df, col, edges):
+    b = pd.cut(df[col], edges, right=False)
+    return b
+
+def table(col, bins, labels, name):
+    print(f"\n== {name} ==")
+    for h in ["H1", "H2"]:
+        s = m[m["half"] == h]
+        base = s["ret"]
+        print(f"{h}: n_all={len(s)} mean={base.mean()*100:+.2f}% median={base.median()*100:+.2f}% "
+              f"share>0={ (base>0).mean()*100:.1f}%")
+        b = bucketize(s, col, bins)
+        out = s.groupby(b, observed=False)["ret"].agg(n="count", mean="mean", median="median")
+        out["share_pos"] = s.groupby(b, observed=False)["ret"].apply(lambda x: (x > 0).mean())
+        for lab, r in out.iterrows():
+            print(f"  {lab}: n={int(r['n'])} mean={r['mean']*100:+.2f}% "
+                  f"median={r['median']*100:+.2f}% share>0={r['share_pos']*100:.1f}%")
+
+print("rows merged with usable bars:", len(m), "| skipped (missing 09:31/10:30 bar):",
+      len(ok) - len(m))
+
+# baseline by half
+for h in ["H1", "H2"]:
+    s = m[m["half"] == h]
+    print(f"\nBASELINE {h}: n={len(s)} mean={s['ret'].mean()*100:+.3f}% median={s['ret'].median()*100:+.3f}% "
+          f"t={(s['ret'].mean()/ (s['ret'].std()/np.sqrt(len(s)))):+.2f} "
+          f"share>0={(s['ret']>0).mean()*100:.1f}%")
+
+# 1. gap_open buckets
+table("gap_open", [0.10, 0.20, 0.40, 1.00, 99.0],
+      ["10-20%", "20-40%", "40-100%", ">100%"], "gap_open")
+# 2. pm volume rvol
+table("pm_rvol", [0, 1, 2, 4, 1e9], ["<1x", "1-2x", "2-4x", ">=4x"], "pm_rvol")
+# 3. 09:30 bar close vs its open
+m["o930_ret"] = m["c930_close"] / m["c930_open"] - 1
+table("o930_ret", [-9.0, -0.001, 0.0, 0.01, 0.03, 10.0],
+      ["<0%", "0%", "0-1%", "1-3%", ">3%"], "09:30 bar close vs open")
+# 4. 09:30 close vs pre-market high
+m["vs_pmhigh"] = m["c930_close"] / m["pm_high"] - 1
+table("vs_pmhigh", [-9.0, -0.01, -0.0025, 0.0, 0.01, 10.0],
+      ["<-1%", "-1..-0.25%", "-0.25..0%", "0..1%", ">=1%"], "09:30 close vs PM high")
+# 5. rank
+table("rank", [0.5, 1.5, 5.5], ["rank1", "rank2-5"], "rank")
+
+# staleness of the pre-market (extra, brief: "a stale pre-market vs a busy one")
+m["pm_last_min_ago"] = 570 - m["pm_last_et_b"]
+table("pm_last_min_ago", [0, 5, 15, 60, 1e9], ["<=5m ago", "5-15m", "15-60m", ">60m"],
+      "pre-market staleness (minutes before 09:30)")
+print("\nrows per half (all features above share these):")
+print(m.groupby("half").size().to_dict())
+
+def tstats(df):
+    n = len(df)
+    mu = df["ret"].mean()
+    sd = df["ret"].std()
+    t = mu / (sd / np.sqrt(n)) if sd and sd > 0 else np.nan
+    dm = df.groupby("date")["ret"].mean()
+    td = dm.mean() / (dm.std() / np.sqrt(len(dm))) if len(dm) > 1 and dm.std() > 0 else np.nan
+    return n, mu, t, td
+
+print("\n== candidate rules: t and daily t (entry 09:31 open, exit 10:30 open, long) ==")
+conds = [("gap<40%", lambda s: s["gap_open"] < 0.40),
+         ("pm_rvol<1x", lambda s: s["pm_rvol"] < 1.0),
+         ("pm_rvol 1-2x", lambda s: s["pm_rvol"].between(1, 2)),
+         ("pm_rvol>=4x", lambda s: s["pm_rvol"] >= 4.0),
+         ("gap>=40%", lambda s: s["gap_open"] >= 0.40),
+         ("gap>=100%", lambda s: s["gap_open"] >= 1.0)]
+for lab, cond in conds:
+    for h in ["H1", "H2"]:
+        sh = m[m["half"] == h]
+        s = sh[cond(sh)]
+        n, mu, t, td = tstats(s)
+        print(f"{lab} {h}: n={n} mean={mu*100:+.3f}% t={t:+.2f} daily_t={td:+.2f}")
