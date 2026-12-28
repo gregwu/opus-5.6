@@ -1,13 +1,17 @@
 ---
 name: rsi_macd_div
 owner: greg
-status: open
+status: closed
 lead: analyst
 runs_per_day: none
 total_runs: none
 stop_after_rejects: none
-focus: yes
+focus: no
 ---
+CLOSED (greg, 2026-12-28): all 8 steps measured, nothing cleared the bar in both halves. Double RSI's profit was
+mostly being long in a rising market (step 7), rustish's live version failed too (step 8). No new data is coming for
+this family; reopen only with a new question from greg.
+
 QUESTION (greg, 2026-12-28): can a DOUBLE RSI rule or a MACD DIVERGENCE rule, as rustish defines them, be traded on the
 desk's minute data after 0.2% round-trip costs? Keep working on these two families until one passes the desk's bar
 (below) or the human stops you. The desk works on nothing else meanwhile but premarket_movers, the same family

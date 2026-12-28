@@ -41,8 +41,32 @@ them whole (head -20 shows what one does); keep printed output to summary tables
   7. VWAP: pre-market VWAP distance and reclaim; prior-session VWAP; 20-session low-anchored VWAP.
   8. Combine what held in BOTH halves (at most 3 features); then the TRADABLE version on ALL days the rule fires,
      never only on days already known to be +5% days. Card it only if it clears costs.
+  9. SOXX vs SOXL at the open (greg, 2026-12-28; see SOXX below): measure the pre-market gap residual. Numbers only, no card.
+  10. SOXX rules A and B below, each scored ONCE as fixed here, each one trial. Then stop and post the result to greg.
   A feature's return is what a buyer at the 06:30 PT open could get, never the first-hour high. No feature may use a
   bar that is not complete before 06:30 PT.
+
+SOXX (greg, 2026-12-28): new data, data/minute_extra/SOXX_1m.csv, same format as data/minute_sip (1m bars, UTC bar
+START, 04:00-16:00 ET), 2022-01-03..2026-10-30. It is NOT in data/minute_sip, so the desk scorer does not trade it: read
+it in your own script and trade SOXL only. SOXX trades thinly before the open: a missing minute means no trade (never
+fill it forward as a trade); use its last pre-market trade and say how old it is.
+WHY: SOXL resets to 3x SOXX's DAILY return, so SOXL's gap from the prior 16:00 ET close should be about 3 x SOXX's gap.
+SOXL's pre-market is thin too; if the two disagree before the open, the open may close the gap (the ETF's market
+makers arbitrage it against its index). That is a forced flow, not a chart pattern.
+DEFINITIONS (fixed now, do not change them after seeing results): for each day, prior close = the close of the 15:59 ET
+bar of the previous session (each ticker its own). At the close of the 09:29 ET bar: gap_SOXX = last SOXX pre-market
+trade / its prior close - 1, gap_SOXL the same for SOXL; residual = gap_SOXL - 3 x gap_SOXX. Skip the day (and count
+skips) if SOXX has no trade from 09:00 to 09:29 ET.
+Step 9 measures: residual's distribution per half (count, mean, 5th/50th/95th percentiles), and SOXL's return from the
+09:30 ET open to the 10:30 ET open in residual buckets (<= -2%, -2..-1, -1..+1, +1..+2, >= +2%), with counts, per half.
+Step 10, two rules, nothing else, no other thresholds or exits:
+  A (long): residual <= -1.0% -> buy SOXL at the 09:30 ET bar's open, sell at the 10:30 ET bar's open.
+  B (short): residual >= +1.0% -> short SOXL at the 09:30 ET open, cover at the 10:30 ET open.
+  0.2% round trip on each. Report per half: trades, mean net, t, daily t, win rate. The desk's bar applies (t > 3 in
+  EACH half, >= 100 trades per half, daily t > 2). If a rule fires on fewer than 100 days per half, say so: it fails
+  the bar, do not loosen the threshold. Card a rule only if it clears the bar; otherwise log both as REJECT trials.
+  SOXX and SOXL can trade at different times in thin pre-market minutes: say how often their last trades were more
+  than 5 minutes apart.
 
 THE HUMAN'S OBSERVATION (2026-12-26): an RSI divergence or a MACD divergence may be the pattern. Test that first, then
 explore OTHER possibilities, and on more timeframes than 1m/5m: 1h, 4h and 1d bars too (e.g. a divergence or an
